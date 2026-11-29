@@ -38,6 +38,7 @@ import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/drama_mute_preferences.dart';
+import '../services/tablet_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../widgets/desktop_settings_body.dart';
@@ -110,13 +111,14 @@ class _SettingsPageState extends State<SettingsPage> {
         subtitle: isDesktopHost
             ? '主题模式、OLED 纯黑'
             : HapticPreferences.supported
-            ? '主题模式、振动反馈、播放页布局'
-            : '主题模式、OLED 纯黑、播放页布局',
+            ? '主题模式、平板模式、振动反馈'
+            : '主题模式、OLED 纯黑、平板模式',
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
         // 时会重新判定，OLED 行不必退出重进就能出现或消失。
         // 播放页布局只在手机端有效（Windows/Linux 由桌面播放器承担）。
         itemsBuilder: (context) => [
           _themeModeItem(),
+          if (!isDesktopHost) _tabletModeItem(),
           if (HapticPreferences.supported) _hapticsItem(),
           if (isDarkAppearance(
             systemBrightness: MediaQuery.platformBrightnessOf(context),
@@ -458,6 +460,35 @@ class _SettingsPageState extends State<SettingsPage> {
             ScaffoldMessenger.of(
               context,
             ).showSnackBar(const SnackBar(content: Text('未能完整应用或保存振动设置，请重试')));
+          }
+        },
+      ),
+    ),
+  );
+
+  /// 平板模式：宽屏时把底部 dock 换成左侧导航栏，并让内容锁在可读宽度内。
+  /// 默认关闭 —— 打开才改变布局，窄窗口（宽 <600 或高 <480）自动退回紧凑形态。
+  /// 注意：书架列数与它无关，那套一直按可用宽度自动算（见
+  /// library_classic_views.dart），不跟这个开关走。
+  SettingsItem _tabletModeItem() => SettingsItem(
+    icon: CupertinoIcons.device_laptop,
+    title: '平板模式',
+    rowBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: TabletPreferences.instance.enabled,
+      builder: (context, enabled, _) => SettingsToggleRow(
+        icon: CupertinoIcons.device_laptop,
+        title: '平板模式',
+        description: '宽屏改用侧边导航与居中版心，窄窗口自动恢复紧凑布局',
+        value: enabled,
+        onChanged: (value) async {
+          try {
+            await TabletPreferences.instance.setEnabled(value);
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('平板模式保存失败，请重试')),
+              );
+            }
           }
         },
       ),

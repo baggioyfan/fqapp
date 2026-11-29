@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../home/home_back_button.dart';
+import '../tablet_layout.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../shelf/shelf_design.dart';
@@ -97,7 +98,8 @@ class SettingsScaffold extends StatelessWidget {
       ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
-      body: body,
+      // 平板模式（宽 ≥600 且开关打开）把设置页锁在 780 的可读宽度内；否则原样。
+      body: TabletLayout.centered(context, maxWidth: 780, child: body),
     );
   }
 }

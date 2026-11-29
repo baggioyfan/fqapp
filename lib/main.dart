@@ -1,3 +1,5 @@
+import 'services/tablet_preferences.dart';
+import 'widgets/tablet_layout.dart';
 import 'services/audio_downloader.dart';
 import 'widgets/desktop_app_frame.dart';
 import 'widgets/desktop_shell_scope.dart';
@@ -265,6 +267,14 @@ Future<void> _loadLocalData() async {
   // 后续用例的闸门永远不开（comprehensive_data_boundaries 的 6 条就是这么红的）。
   // 代价是关闭短剧时首帧可能先画 4 项、下一帧收成 3 项。
   unawaited(optional(DramaFeaturePreferences.instance.load));
+  // 平板模式开关：与短剧开关同一处理 —— 异步读、不进上面的闸门。它只影响
+  // 外壳布局，读不到就按关闭处理，不该拖住启动（也不该把测试的 fake-async
+  // 闸门卡住）。代价是首帧可能先画底部 dock、下一帧才换成侧边导航。
+  unawaited(
+    optional(() async {
+      TabletPreferences.instance.load(await spFuture);
+    }),
+  );
   // 听书后台播放开关：异步读取 SharedPreferences，失败退化为默认开启。
   unawaited(AudioPreferences.instance.load());
   // 短剧「边看边往后缓存」的开关与集数：同一条装配链里读，避免播放页
@@ -414,7 +424,12 @@ class _FqAppState extends State<FqApp> {
                         key: _audioScopeKey,
                         navigatorKey: _navigatorKey,
                         recentListen: _loadRecentListenWhenReady,
-                        child: child ?? const SizedBox.shrink(),
+                        // 挂在 AudioPlaybackScope 之内、路由内容之外：根 Navigator
+                        // 推出来的每一页（含设置、书架详情）都能读到同一个开关。
+                        child: TabletLayout(
+                          preference: TabletPreferences.instance.enabled,
+                          child: child ?? const SizedBox.shrink(),
+                        ),
                       );
                       // One live presentation scope above the root Navigator,
                       // so pushed routes, nested Navigators and every Overlay
@@ -1050,7 +1065,15 @@ class _RootShellState extends State<RootShell>
         },
       );
     }
-    AudioFloatingRouteScope.configure(context, hidden: _index == 1);
+    // 平板模式：宽屏且用户在设置里打开了开关。只影响外壳导航形态，
+    // **不影响书架列数**（那套一直按可用宽度自动算）。
+    final tablet = TabletLayout.activeOf(context);
+    AudioFloatingRouteScope.configure(
+      context,
+      hidden: _index == 1,
+      // 平板模式下没有底部 dock，悬浮听书条要贴到底。
+      bottomInset: tablet ? 0 : null,
+    );
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isDramaTab = _index == 1;
@@ -1091,8 +1114,12 @@ class _RootShellState extends State<RootShell>
                 ),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            return AnimatedBuilder(
+            // 平板模式下页面栈让出左侧导航栏的宽度：后面的 Transform 平移量
+            // 必须等于 Stack 实际拿到的宽度，否则翻页时会露出一条空隙。
+            final width =
+                constraints.maxWidth -
+                (tablet ? TabletNavigation.railWidth : 0);
+            final stack = AnimatedBuilder(
               animation: _pageMotion,
               builder: (context, _) {
                 final page = _currentPage();
@@ -1132,19 +1159,34 @@ class _RootShellState extends State<RootShell>
                 );
               },
             );
+            if (!tablet) return stack;
+            // 平板模式：左边一条 NavigationRail，右边仍是原来的页面栈。
+            return Row(
+              children: [
+                TabletNavigation(
+                  selected: _index,
+                  onSelected: _selectTab,
+                  showDrama: DramaFeaturePreferences.instance.enabled.value,
+                ),
+                Expanded(child: ClipRect(child: stack)),
+              ],
+            );
           },
         ),
       ),
       // 上游 Wenku8 GlassDock：胶囊、拖动预览和液态玻璃选中区；短剧视频流
       // 与 OLED 纯黑下改用同色静态底板，不对每帧变化的画面做实时折射。
-      bottomNavigationBar: ShellDock(
-        selectedIndex: _index,
-        onSelected: _selectTab,
-        overVideo: dramaOnVideo,
-        staticMaterial: shellDockStaticMaterial(overVideo: dramaOnVideo),
-        animating: _pageMotion.isAnimating,
-        showDrama: DramaFeaturePreferences.instance.enabled.value,
-      ),
+      // 平板模式下导航在左侧，dock 收起（两条导航同时出现只会互相打架）。
+      bottomNavigationBar: tablet
+          ? null
+          : ShellDock(
+              selectedIndex: _index,
+              onSelected: _selectTab,
+              overVideo: dramaOnVideo,
+              staticMaterial: shellDockStaticMaterial(overVideo: dramaOnVideo),
+              animating: _pageMotion.isAnimating,
+              showDrama: DramaFeaturePreferences.instance.enabled.value,
+            ),
     );
   }
 
