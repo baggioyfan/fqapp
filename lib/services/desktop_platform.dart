@@ -188,6 +188,26 @@ class DesktopPlatform with WindowListener {
   Future<void> initialize() async {
     if (!installPlatformChannels()) return;
     MediaKit.ensureInitialized();
+    // 听书回调不依赖任何窗口，先装上：macOS 会在下面提前 return。
+    initializeSpeech();
+    if (isMacDesktop) {
+      // macOS 的窗口由原生壳负责显示（build_macos.sh 写出的
+      // MainFlutterWindow.awakeFromNib 里 makeKeyAndOrderFront），window_manager
+      // 只是补充设置。它一旦停住，await 就把整棵 widget 树挡在首帧之外 ——
+      // 界面上就是一个「不写日志的黑窗口」。所以这里不 await，失败只记日志。
+      // 口径与上游 30ac010a 一致。
+      unawaited(
+        _initializeWindow().catchError((Object error, StackTrace stack) {
+          AppLog.w('startup', 'macOS 窗口设置失败', error: error, stack: stack);
+        }),
+      );
+      return;
+    }
+    await _initializeWindow();
+    await _initializeWindowsMediaControls();
+  }
+
+  Future<void> _initializeWindow() async {
     await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
@@ -216,7 +236,10 @@ class DesktopPlatform with WindowListener {
         } catch (_) {}
       },
     );
-    initializeSpeech();
+  }
+
+  /// Windows 专有的系统媒体桥（SMTC）。macOS / Linux 没有对应实现，直接跳过。
+  Future<void> _initializeWindowsMediaControls() async {
     // Optional system media integration must not prevent reading or startup.
     // SMTC 是 Windows 的系统媒体桥；macOS 要用 MPNowPlayingInfoCenter /
     // MPRemoteCommandCenter，本 fork 没有实现那一层（见 build_macos.sh 的

@@ -450,11 +450,22 @@ class MainFlutterWindow: NSWindow {
     )
 
     super.awakeFromNib()
+
+    // 原生壳自己把窗口显示出来。Dart 侧的 window_manager 只是补充设置，它一旦
+    // 停住（macOS 上确有实例），await 那条链会把整棵 widget 树挡在首帧之外，
+    // 用户看到的就是「黑窗口 + 日志一行不写」。窗口不该依赖插件回调才出现。
+    DispatchQueue.main.async { [weak self] in
+      self?.makeKeyAndOrderFront(nil)
+    }
   }
 }
 SWIFT
 [ -f macos/Runner/MainFlutterWindow.swift ] ||
   die "macos/ 生成异常：MainFlutterWindow.swift 没写进去"
+# 窗口必须由原生壳显示：Dart 侧的 window_manager 一旦停住，没有这一句就是
+# 一个永远不出现的窗口（本机 2026-11-28 实况）。
+grep -q 'makeKeyAndOrderFront' macos/Runner/MainFlutterWindow.swift ||
+  die "MainFlutterWindow.swift 里没有 makeKeyAndOrderFront（窗口不会自己显示）"
 
 echo "==> 3/6 flutter pub get"
 flutter pub get
@@ -509,7 +520,26 @@ fi
 # 所以核心必须放进 Contents/MacOS，并由 backend_transport 显式给绝对路径。
 cp -f "$CORE_DYLIB" "$APP/Contents/MacOS/libfqapi_core.dylib"
 codesign --force --sign - "$APP/Contents/MacOS/libfqapi_core.dylib"
-codesign --force --deep --sign - "$APP"
+# 不要用 `--deep`：它已废弃、子项签不签得对看运气，而且整包重签会把 Xcode 按
+# Release.entitlements 写进去的授权**全部丢掉** —— 2026-11-28 装的 fq2 就是
+# 这么来的（`codesign -d --entitlements - app` 输出 0 字节）。丢了
+# disable-library-validation，dlopen 随包 dylib 就只剩运行期才现形。
+# 顺序：内层二进制 → 嵌套 bundle → 外壳（这一次显式带 entitlements）。
+while IFS= read -r -d '' bin; do
+  file -b "$bin" | grep -q 'Mach-O' || continue
+  codesign --force --sign - --timestamp=none "$bin"
+done < <(find "$APP/Contents/Frameworks" -type f -print0)
+while IFS= read -r -d '' bundle; do
+  codesign --force --sign - --timestamp=none "$bundle"
+done < <(find "$APP/Contents/Frameworks" -depth -type d \
+  \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.bundle' \) -print0)
+codesign --force --sign - --timestamp=none \
+  --entitlements macos/Runner/Release.entitlements "$APP"
+codesign --verify --deep --strict "$APP" || die "签名完整性校验失败"
+# 授权必须真的落在最终签名上：上面那条 --deep 重签的老写法就是在这里丢的。
+codesign -d --entitlements - "$APP" 2>/dev/null |
+  grep -q 'com.apple.security.cs.disable-library-validation' ||
+  die "最终 .app 的签名里没有 disable-library-validation（重签把 entitlements 丢了）"
 
 echo "==> 6/6 校验架构与最低系统版本"
 BIN="$APP/Contents/MacOS/$PROJECT_NAME"

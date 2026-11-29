@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
+import 'dart:io' show Platform, stderr;
 
 
 import 'pages/home_page.dart';
@@ -98,6 +99,13 @@ Future<void> main() async {
     // `_loadLocalData` 后面还会再读一次并纠正。
     await primeWithBudget(const Duration(milliseconds: 300));
     runApp(const ProviderScope(child: FqApp()));
+    // CI 的 macOS 启动冒烟（scripts/smoke_macos_launch.py）靠这行判断「包能起来
+    // 并且真的渲染出首帧」。只在该环境变量下打印，正常启动不写 stderr。
+    if (isMacDesktop && Platform.environment['FQAPP_MACOS_SMOKE'] == '1') {
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized
+          .then((_) => stderr.writeln('fqapp: first frame rasterized'))
+          .ignore();
+    }
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 

@@ -136,6 +136,17 @@ jobs:
           set -o pipefail
           bash scripts/build_macos.sh 2>&1 | tee build/macos-build.log
 
+      - name: Launch packaged app (first frame smoke)
+        # 包能装能开还不够：2026-11-23 那次 macOS 平台通道没装配，进程活着、
+        # 界面是黑窗口、日志一行不写，而单元测试全绿。这里真的把包装起来跑一次，
+        # 等 main.dart 在 FQAPP_MACOS_SMOKE=1 下打的首帧标记。
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          python3 scripts/smoke_macos_launch.py \
+            'build/macos/Build/Products/Release/fqapp.app' 2>&1 |
+            tee build/macos-launch.log
+
       - uses: actions/upload-artifact@v4
         with:
           name: fqapp-macos-universal
