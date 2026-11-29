@@ -272,7 +272,7 @@ Future<void> _loadLocalData() async {
   // 闸门卡住）。代价是首帧可能先画底部 dock、下一帧才换成侧边导航。
   unawaited(
     optional(() async {
-      TabletPreferences.instance.load(await spFuture);
+      await TabletPreferences.instance.load(await spFuture);
     }),
   );
   // 听书后台播放开关：异步读取 SharedPreferences，失败退化为默认开启。
