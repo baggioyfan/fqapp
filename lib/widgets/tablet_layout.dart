@@ -81,9 +81,10 @@ class TabletNavigation extends StatelessWidget {
         minWidth: railWidth,
         labelType: NavigationRailLabelType.all,
         scrollable: true,
-        selectedIndex: (indexes.indexOf(selected) < 0
-                ? 0
-                : indexes.indexOf(selected))
+        // 短剧关掉时 index 1 不在 destinations 里，按第一个目标兜底。
+        selectedIndex: (indexes.contains(selected)
+                ? indexes.indexOf(selected)
+                : 0)
             .clamp(0, indexes.length - 1),
         onDestinationSelected: (index) => onSelected(indexes[index]),
         destinations: [
