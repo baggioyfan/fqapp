@@ -233,14 +233,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// while it shows, and a tap outside it cancels the selection.
   bool _selectionBarOpen = false;
 
-  /// The anchor (window coordinates) the bar was opened with: the long-press
-  /// point or the handle position at drag end, with y re-based onto the
-  /// selection's bottom so the bar can never cover the selected lines.
+  /// The long-press point or the handle position at drag end.
   Offset _selectionBarAnchor = Offset.zero;
-
-  /// The selection's top edge (window coordinates) — the flip reference when
-  /// the bar has to move above the selection instead of below it.
-  Offset? _selectionBarTopAnchor;
 
   /// True while a long-press drag is reshaping the selection without the
   /// finger ever having grabbed a handle (官方不抬手拖动).

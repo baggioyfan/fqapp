@@ -1671,7 +1671,7 @@ void main() {
             builder: (context) => MediaQuery(
               data: MediaQuery.of(
                 context,
-              ).copyWith(textScaler: const TextScaler.linear(2)),
+              ).copyWith(textScaler: const TextScaler.linear(3)),
               child: Scaffold(
                 body: Center(
                   child: ReaderParagraphMenu(

@@ -622,12 +622,16 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('复制 puts the whole paragraph on the clipboard', (tester) async {
+  testWidgets('复制 retries a failed clipboard write with the same paragraph', (
+    tester,
+  ) async {
     final copied = <String>[];
+    var failCopy = true;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (call) async {
         if (call.method == 'Clipboard.setData') {
+          if (failCopy) throw PlatformException(code: 'clipboard-unavailable');
           copied.add((call.arguments as Map)['text'] as String);
         }
         return null;
@@ -645,7 +649,13 @@ void main() {
     await tester.pumpAndSettle();
 
     await _longPressParagraph(tester, 0);
-    await tester.tap(find.byKey(const ValueKey('reader-action-copy')));
+    final copy = find.byKey(const ValueKey('reader-action-copy'));
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(find.text('复制失败，请重试'), findsOneWidget);
+    expect(copy.hitTestable(), findsOneWidget);
+    failCopy = false;
+    await tester.tap(copy);
     await tester.pumpAndSettle();
 
     expect(copied, ['“对不起......”']);

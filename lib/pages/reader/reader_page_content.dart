@@ -168,7 +168,7 @@ extension _ReaderPageContent on _ReaderPageState {
                         : _buildScrollContent(layout, scope),
                   ),
                   ..._selectionHandles(scope),
-                  ?_selectionBar(preset, windowPadding),
+                  ?_selectionBar(preset, windowPadding, constraints.biggest),
                 ],
               ),
             ),

@@ -431,14 +431,18 @@ class _ClassicItem extends StatelessWidget {
             color: ReaderParagraphMenu._classicForeground,
           ),
           const SizedBox(height: ReaderParagraphMenu._classicLabelTopGap),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.visible,
-            style: const TextStyle(
-              color: ReaderParagraphMenu._classicForeground,
-              fontSize: ReaderParagraphMenu._classicLabelSize,
-              height: 1.0,
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: const TextStyle(
+                  color: ReaderParagraphMenu._classicForeground,
+                  fontSize: ReaderParagraphMenu._classicLabelSize,
+                  height: 1.0,
+                ),
+              ),
             ),
           ),
         ],
