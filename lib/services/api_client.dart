@@ -1039,6 +1039,30 @@ class ApiClient {
     );
   }
 
+  Future<CommentReplyPage> paragraphCommentReplies(
+    String bookId,
+    String chapterId,
+    BookComment comment,
+  ) async {
+    final groups = {
+      if (comment.groupId.isNotEmpty) comment.groupId,
+      bookId,
+      if (chapterId.isNotEmpty) chapterId,
+    };
+    // Older lists may omit the group ID. Empty results can also mean that
+    // the reply lookup received the wrong group for the comment.
+    for (final group in groups) {
+      final page = await commentReplies(
+        bookId,
+        comment.id,
+        groupId: group,
+        commentSource: 503,
+      );
+      if (page.isNotEmpty) return page;
+    }
+    return CommentReplyPage.empty;
+  }
+
   /// Chapter previews for the given chapter item ids.
   Future<ChapterSummary> chapterSummaries(
     String bookId,

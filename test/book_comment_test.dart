@@ -181,12 +181,14 @@ void main() {
           {
             'comment': {
               'comment_id': '7673571582642570046',
+              'group_id': '7673571582642570045',
               'common': {
                 'comment_type': 0,
                 'content': {'text': text, 'image_data_list': images},
                 'create_timestamp': 1786646180,
                 'user_info': {
                   'base_info': {
+                    'user_id': '321516697821774',
                     'user_name': '星空、℡',
                     'user_avatar': 'https://example.test/u.heic',
                   },
@@ -274,6 +276,8 @@ void main() {
       final comment = page.comments.single;
       expect(comment.text, '只为了自己');
       expect(comment.userName, '星空、℡');
+      expect(comment.userId, '321516697821774');
+      expect(comment.groupId, '7673571582642570045');
       expect(comment.createdAt, isNotNull);
       // The counters live inside `comment`; reading a sibling `stat` reported
       // zero likes for every paragraph comment.

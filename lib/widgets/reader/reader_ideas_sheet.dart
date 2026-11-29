@@ -33,7 +33,9 @@ class ReaderIdeasSheet extends StatefulWidget {
   ///
   /// Replies are read-only here for the same reason as the detail page: the
   /// backend exposes counts but no reaction writes (issue #95).
-  final Future<CommentReplyPage> Function(String commentId)? replyLoader;
+  final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
+  final String authorId;
+  final Future<String> Function()? loadAuthorId;
 
   const ReaderIdeasSheet({
     super.key,
@@ -42,6 +44,8 @@ class ReaderIdeasSheet extends StatefulWidget {
     required this.preset,
     this.initialParaIndex,
     this.replyLoader,
+    this.authorId = '',
+    this.loadAuthorId,
   });
 
   @override
@@ -61,6 +65,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   bool _loading = false;
   bool _failed = false;
+  late String _authorId = _accountId(widget.authorId);
   final ScrollController _scroll = ScrollController();
 
   Color get _textColor =>
@@ -80,6 +85,21 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       orElse: () => paragraphs.first,
     );
     unawaited(_load());
+    final loader = widget.loadAuthorId;
+    if (_authorId.isEmpty && loader != null) unawaited(_loadAuthor(loader));
+  }
+
+  // Book details can prefix the author account ID with its novel namespace.
+  static String _accountId(String id) =>
+      id.startsWith('2_') ? id.substring(2) : id;
+
+  Future<void> _loadAuthor(Future<String> Function() loader) async {
+    try {
+      final id = _accountId(await loader());
+      if (mounted && id.isNotEmpty) setState(() => _authorId = id);
+    } catch (_) {
+      // Comments can still be read without a verified author badge.
+    }
   }
 
   @override
@@ -302,7 +322,12 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             return _moreFooter();
           }
           return _CommentRow(
+            key: ValueKey((index, comments[index].id)),
             comment: comments[index],
+            byBookAuthor:
+                _authorId.isNotEmpty &&
+                _authorId != '0' &&
+                _accountId(comments[index].userId) == _authorId,
             textColor: _textColor,
             mutedColor: _mutedColor,
             replyLoader: widget.replyLoader,
@@ -354,10 +379,13 @@ class _CommentRow extends StatefulWidget {
   final BookComment comment;
   final Color textColor;
   final Color mutedColor;
-  final Future<CommentReplyPage> Function(String commentId)? replyLoader;
+  final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
+  final bool byBookAuthor;
 
   const _CommentRow({
+    super.key,
     required this.comment,
+    required this.byBookAuthor,
     required this.textColor,
     required this.mutedColor,
     this.replyLoader,
@@ -369,6 +397,7 @@ class _CommentRow extends StatefulWidget {
 
 class _CommentRowState extends State<_CommentRow> {
   CommentReplyPage? _replies;
+  bool _expanded = false;
   bool _loading = false;
   bool _failed = false;
 
@@ -378,27 +407,31 @@ class _CommentRowState extends State<_CommentRow> {
 
   /// Zero-reply comments get no collapsible footer (issue #173); the official
   /// list only appends one when replies remain.
-  bool get _hasReplies => (_replies?.totalCount ?? comment.replyCount) > 0;
+  bool get _hasReplies => comment.replyCount > 0;
 
   Future<void> _toggleReplies() async {
     if (_loading) return;
     // A second tap collapses; the page is kept so reopening is instant.
     if (_replies != null) {
-      setState(() => _replies = null);
+      setState(() => _expanded = !_expanded);
       return;
     }
     final loader = widget.replyLoader;
-    if (loader == null) return;
+    if (loader == null || comment.id.isEmpty) return;
     setState(() {
       _loading = true;
       _failed = false;
     });
     try {
-      final page = await loader(comment.id);
+      final page = await loader(comment);
       if (!mounted) return;
       setState(() {
-        _replies = page;
         _loading = false;
+        _failed = page.isEmpty;
+        if (!_failed) {
+          _replies = page;
+          _expanded = true;
+        }
       });
     } catch (_) {
       if (!mounted) return;
@@ -423,9 +456,9 @@ class _CommentRowState extends State<_CommentRow> {
   /// Without a loader it stays a plain count, exactly as before: an offline
   /// caller must not get a control that can only fail.
   Widget _replyCounter(TextStyle metaStyle) {
-    final canOpen = widget.replyLoader != null;
-    final open = _replies != null;
-    final label = _replies?.totalCount ?? comment.replyCount;
+    final canOpen = widget.replyLoader != null && comment.id.isNotEmpty;
+    final open = _expanded;
+    final label = comment.replyCount;
     // 不可展开时保留原来的只读计数，不冒充「展开 N 条回复」。
     if (!canOpen) {
       return Text(
@@ -491,7 +524,7 @@ class _CommentRowState extends State<_CommentRow> {
                         ),
                       ),
                     ),
-                    if (comment.isAuthor) ...[
+                    if (widget.byBookAuthor) ...[
                       const SizedBox(width: 5),
                       const Text(
                         '作者',
@@ -517,10 +550,10 @@ class _CommentRowState extends State<_CommentRow> {
                   if (comment.text.isNotEmpty) const SizedBox(height: 8),
                   CommentImages(imageUrls: comment.imageUrls),
                 ],
-                if (_replies case final CommentReplyPage loaded) ...[
+                if (_expanded && _replies != null) ...[
                   const SizedBox(height: 8),
                   _ReplyList(
-                    page: loaded,
+                    page: _replies!,
                     textColor: textColor,
                     mutedColor: mutedColor,
                   ),
@@ -528,7 +561,7 @@ class _CommentRowState extends State<_CommentRow> {
                 if (_failed) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '回复加载失败',
+                    '回复加载失败，点展开重试',
                     key: ValueKey('reader_reply_error_${comment.id}'),
                     style: TextStyle(color: mutedColor, fontSize: 12.5),
                   ),

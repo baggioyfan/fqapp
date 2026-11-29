@@ -24,6 +24,8 @@ class BookComment {
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
+    this.userId = '',
+    this.groupId = '',
   });
 
   final String id;
@@ -41,6 +43,8 @@ class BookComment {
   final String userName;
   final String userAvatar;
   final bool isAuthor;
+  final String userId;
+  final String groupId;
 
   /// Upstream scores are 0-10; the五角星 row shows halves of that.
   double get stars => (score.clamp(0, 10)) / 2;
@@ -245,7 +249,7 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
   final tag = userMap['user_tag'];
   final tagMap = tag is Map ? tag : const {};
   return BookComment(
-    id: _string(comment['comment_id']),
+    id: _string(comment['comment_id'] ?? commonMap['comment_id']),
     text: text,
     imageUrls: imageUrls,
     diggCount: _int(statMap['digg_count']),
@@ -255,6 +259,10 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     userName: _string(baseMap['user_name']),
     userAvatar: _string(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
+    userId: _string(
+      baseMap['user_id_str'] ?? baseMap['user_id'] ?? userMap['user_id'],
+    ),
+    groupId: _string(comment['group_id'] ?? commonMap['group_id']),
   );
 }
 

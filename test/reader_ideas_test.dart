@@ -102,7 +102,8 @@ void main() {
     Future<void> pumpSheet(
       WidgetTester tester, {
       required Future<BookCommentPage> Function(ParagraphIdeas, String?) load,
-      Future<CommentReplyPage> Function(String commentId)? replyLoader,
+      Future<CommentReplyPage> Function(BookComment comment)? replyLoader,
+      String authorId = '',
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -112,6 +113,7 @@ void main() {
               preset: ReaderThemePreset.light,
               loadComments: load,
               replyLoader: replyLoader,
+              authorId: authorId,
             ),
           ),
         ),
@@ -265,7 +267,62 @@ void main() {
       expect(loads, 1);
       expect(find.text('展开 2 条回复'), findsOneWidget);
       expect(find.textContaining('同感', findRichText: true), findsNothing);
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('同感', findRichText: true), findsOneWidget);
+      expect(loads, 1);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('作者标记只跟随本书作者账号', (tester) async {
+      await pumpSheet(
+        tester,
+        authorId: '2_123',
+        load: (_, _) async => const BookCommentPage(
+          comments: [
+            BookComment(id: 'a1', text: '作者留言', userId: '123'),
+            BookComment(
+              id: 'a2',
+              text: '其他作品的作者留言',
+              userId: '456',
+              isAuthor: true,
+            ),
+          ],
+        ),
+      );
+      expect(find.text('作者'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('作者')).dy,
+        lessThan(tester.getTopLeft(find.text('作者留言')).dy),
+      );
+    });
+
+    testWidgets('有回复数但返回空列表时保留入口，可重新加载', (tester) async {
+      var attempts = 0;
+      await pumpSheet(
+        tester,
+        load: (_, _) async => const BookCommentPage(
+          comments: [BookComment(id: 'a1', text: '正文', replyCount: 2)],
+        ),
+        replyLoader: (_) async => ++attempts == 1
+            ? CommentReplyPage.empty
+            : const CommentReplyPage(
+                replies: [CommentReply(id: 'r1', text: '重新加载的回复')],
+              ),
+      );
+      final toggle = find.text('展开 2 条回复');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('回复加载失败，点展开重试'), findsOneWidget);
+      expect(toggle, findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('回复加载失败，点展开重试'), findsNothing);
+      expect(
+        find.textContaining('重新加载的回复', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('收起'), findsOneWidget);
     });
 
     testWidgets('没有 replyLoader 时回复计数只读，不出现可点控件', (tester) async {
