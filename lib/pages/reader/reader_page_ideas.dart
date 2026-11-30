@@ -123,6 +123,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
             replyLoader: replyLoader,
+            // 官方段评面板不用点开就能在楼层下看到回复；这里开启自动预览。
+            autoPreviewReplies: true,
             authorId: widget.bookDetail?.author.id ?? '',
             loadAuthorId: replyLoader == null
                 ? null

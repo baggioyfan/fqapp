@@ -297,7 +297,7 @@ void main() {
       );
     });
 
-    testWidgets('有回复数但返回空列表时保留入口，可重新加载', (tester) async {
+    testWidgets('手动加载抛异常时保留重试入口，再点可看到回复', (tester) async {
       var attempts = 0;
       await pumpSheet(
         tester,
@@ -305,7 +305,7 @@ void main() {
           comments: [BookComment(id: 'a1', text: '正文', replyCount: 2)],
         ),
         replyLoader: (_) async => ++attempts == 1
-            ? CommentReplyPage.empty
+            ? throw StateError('temporary request failure')
             : const CommentReplyPage(
                 replies: [CommentReply(id: 'r1', text: '重新加载的回复')],
               ),
@@ -313,11 +313,13 @@ void main() {
       final toggle = find.text('展开 2 条回复');
       await tester.tap(toggle);
       await tester.pumpAndSettle();
-      expect(find.text('回复加载失败，点展开重试'), findsOneWidget);
+      final retry = find.text('回复加载失败，点击重试');
+      expect(retry, findsOneWidget);
       expect(toggle, findsOneWidget);
-      await tester.tap(toggle);
+      await tester.tap(retry);
       await tester.pumpAndSettle();
-      expect(find.text('回复加载失败，点展开重试'), findsNothing);
+      expect(attempts, 2);
+      expect(retry, findsNothing);
       expect(
         find.textContaining('重新加载的回复', findRichText: true),
         findsOneWidget,
