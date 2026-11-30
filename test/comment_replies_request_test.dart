@@ -56,12 +56,18 @@ void main() {
     expect(requests.single.queryParameters['comment_source'], '503');
   });
 
-  test('段评回复使用评论组，旧列表缺组时也可按章节查找', () async {
+  test('段评回复优先用评论组，缺组时用章节，并透传段落上下文', () async {
     final groups = <String>[];
     final transport = MockClient((request) async {
       final query = request.url.queryParameters;
       expect(query['comment_source'], '503');
       expect(query['book_id'], 'book-1');
+      expect(query['comment_type'], '1');
+      expect(query['group_type'], '1');
+      expect(query['server_channel'], '38');
+      expect(query['item_id'], 'chapter-1');
+      expect(query['para_index'], '7');
+      expect(query['item_version'], 'v1');
       final group = query['group_id']!;
       groups.add(group);
       return http.Response.bytes(
@@ -92,6 +98,8 @@ void main() {
       'book-1',
       'chapter-1',
       const BookComment(id: 'comment-1', groupId: 'comment-group'),
+      paraIndex: 7,
+      itemVersion: 'v1',
     );
     expect(withGroup.replies.single.text, '段评回复');
     expect(groups, ['comment-group']);
@@ -101,8 +109,131 @@ void main() {
       'book-1',
       'chapter-1',
       const BookComment(id: 'comment-1'),
+      paraIndex: 7,
+      itemVersion: 'v1',
     );
     expect(fallback.replies.single.text, '段评回复');
-    expect(groups, ['book-1', 'chapter-1']);
+    expect(groups, ['chapter-1']);
+  });
+
+  test('回退 501 时不发送段落参数，且成功的组合只在同一本书复用', () async {
+    final seen = <String>[];
+    final transport = MockClient((request) async {
+      final q = request.url.queryParameters;
+      final review = q['comment_source'] == '501';
+      seen.add('${q['comment_source']}:${q['group_id']}');
+      if (review) {
+        expect(q['comment_type'], '2');
+        expect(q['group_type'], '1');
+        for (final key in [
+          'server_channel',
+          'item_id',
+          'para_index',
+          'item_version',
+        ]) {
+          expect(q, isNot(contains(key)));
+        }
+      }
+      return http.Response(
+        jsonEncode({
+          'code': 0,
+          'data': {
+            'reply_list': [
+              if (review)
+                {
+                  'reply_id': 'r1',
+                  'common': {
+                    'content': {'text': 'reply'},
+                  },
+                },
+            ],
+          },
+        }),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    Future<void> load(String book) async {
+      final page = await api.paragraphCommentReplies(
+        book,
+        'chapter',
+        const BookComment(id: 'c'),
+        paraIndex: 1,
+      );
+      expect(page.replies.single.text, 'reply');
+    }
+
+    await load('book-1');
+    expect(seen, ['503:chapter', '503:book-1', '501:book-1']);
+    seen.clear();
+    await load('book-1');
+    expect(seen, ['501:book-1']);
+    seen.clear();
+    await load('book-2');
+    expect(seen.first, '503:chapter');
+  });
+
+  test('全空是空态；部分查询失败且无回复时仍能重试', () async {
+    var failParagraph = false;
+    final transport = MockClient(
+      (request) async =>
+          failParagraph &&
+              request.url.queryParameters['comment_source'] == '503'
+          ? http.Response('unavailable', 503)
+          : http.Response('{"code":0,"data":{"reply_list":[]}}', 200),
+    );
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    const comment = BookComment(id: 'c');
+    expect(
+      (await api.paragraphCommentReplies('book', 'chapter', comment)).isEmpty,
+      isTrue,
+    );
+    failParagraph = true;
+    await expectLater(
+      api.paragraphCommentReplies('book', 'chapter', comment),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
+  test('段评回复可显式指定 (comment_type, group_type, server_channel) 与段落上下文', () async {
+    final api = buildClient();
+    await api.commentReplies(
+      'book-1',
+      'comment-1',
+      groupId: 'item-1',
+      commentSource: 503,
+      commentType: 1,
+      groupType: 1,
+      serverChannel: 38,
+      itemId: 'item-1',
+      paraIndex: 7,
+      itemVersion: 'ver-1',
+    );
+
+    final query = requests.single.queryParameters;
+    expect(query['comment_source'], '503');
+    // 段评回复真正有数据的组合（503/1/1/38），错一个上游就回空列表。
+    expect(query['comment_type'], '1');
+    expect(query['group_type'], '1');
+    expect(query['server_channel'], '38');
+    // 段落上下文原样透传，书评调用方不传即保持旧请求体。
+    expect(query['item_id'], 'item-1');
+    expect(query['para_index'], '7');
+    expect(query['item_version'], 'ver-1');
+  });
+
+  test('不传新参数时请求体与旧版本保持一致', () async {
+    final api = buildClient();
+    await api.commentReplies('book-1', 'comment-1', groupId: 'book-1');
+
+    final query = requests.single.queryParameters;
+    expect(query.containsKey('comment_type'), isFalse);
+    expect(query.containsKey('group_type'), isFalse);
+    expect(query.containsKey('server_channel'), isFalse);
+    expect(query.containsKey('item_id'), isFalse);
+    expect(query.containsKey('para_index'), isFalse);
+    expect(query.containsKey('item_version'), isFalse);
   });
 }

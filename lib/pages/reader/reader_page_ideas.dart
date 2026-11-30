@@ -69,7 +69,13 @@ extension _ReaderPageIdeas on _ReaderPageState {
     if (ideaSnapshot.isEmpty) return;
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
-    final replyLoader = _ideasReplyLoader(chapter);
+    final replyLoader = _ideasReplyLoader(
+      chapter,
+      paraIndex: focusParaIndex,
+      itemVersion: chapter.version.isEmpty
+          ? ideaSnapshot.itemVersion
+          : chapter.version,
+    );
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
@@ -169,12 +175,17 @@ extension _ReaderPageIdeas on _ReaderPageState {
 
   /// Loads one comment's replies for the paragraph sheet.
   ///
+  /// 段评回复要带段落上下文（`item_id` / `item_version` / `para_index`），
+  /// 否则上游可能按错的数据空间查、回空列表；书评回退分支不带这些字段。
+  ///
   /// Null when the caller injected its own comment data or when a chapter
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
   Future<CommentReplyPage> Function(BookComment)? _ideasReplyLoader(
-    Chapter chapter,
-  ) {
+    Chapter chapter, {
+    required int? paraIndex,
+    required String itemVersion,
+  }) {
     if (widget.commentResolver != null ||
         widget.ideasLoader != null ||
         widget.chapterCache != null) {
@@ -185,6 +196,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
       widget.bookId,
       chapter.itemId,
       comment,
+      paraIndex: paraIndex,
+      itemVersion: itemVersion,
     );
   }
 }
