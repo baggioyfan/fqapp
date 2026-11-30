@@ -14,23 +14,17 @@ class DramaFeaturePreferences {
 
   /// 默认开启：老用户升级上来不该平白少一个 tab。
   final ValueNotifier<bool> enabled = ValueNotifier(true);
-  Future<void>? _loading;
 
-  Future<void> load() => _loading ??= _load();
-
-  Future<void> _load() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      enabled.value = preferences.getBool(_key) ?? true;
-    } catch (_) {
-      // 读失败允许下次启动重试：否则一次 IO 抖动会把开关永久钉在默认值。
-      _loading = null;
-      rethrow;
-    }
+  /// 用启动链里已经读好的 [preferences] 同步套用，**不用再 await 一次读盘**。
+  ///
+  /// 必须在任何外壳页面挂载之前调用：否则关闭短剧的机器上首帧会先画出
+  /// 短剧 tab、下一帧才收起来（闪一下）。启动链里已经是 `await spFuture`
+  /// 之后，这里只是取个值，不构成新的启动阻塞。
+  void load(SharedPreferences preferences) {
+    enabled.value = preferences.getBool(_key) ?? true;
   }
 
   Future<void> setEnabled(bool value) async {
-    await load();
     final preferences = await SharedPreferences.getInstance();
     if (!await preferences.setBool(_key, value)) {
       throw StateError('Could not save short drama preference');

@@ -262,14 +262,9 @@ Future<void> _loadLocalData() async {
     spFuture,
     themeStyleFuture,
   ]);
-  // 短剧功能开关：异步读，失败退化为默认开启。**不能进上面的 await 段** ——
-  // 闸门里的 SharedPreferences 读取在 widget 测试的 fake-async 路径上会让
-  // 后续用例的闸门永远不开（comprehensive_data_boundaries 的 6 条就是这么红的）。
-  // 代价是关闭短剧时首帧可能先画 4 项、下一帧收成 3 项。
-  unawaited(optional(DramaFeaturePreferences.instance.load));
-  // 平板模式开关：与短剧开关同一处理 —— 异步读、不进上面的闸门。它只影响
-  // 外壳布局，读不到就按关闭处理，不该拖住启动（也不该把测试的 fake-async
-  // 闸门卡住）。代价是首帧可能先画底部 dock、下一帧才换成侧边导航。
+  // 平板模式开关：异步读、不进上面的闸门。它只影响外壳布局，读不到就按
+  // 关闭处理，不该拖住启动（也不该把测试的 fake-async 闸门卡住）。代价是
+  // 首帧可能先画底部 dock、下一帧才换成侧边导航。
   unawaited(
     optional(() async {
       await TabletPreferences.instance.load(await spFuture);
@@ -331,6 +326,11 @@ Future<void> _loadLocalData() async {
   PlayerLayoutPreferences.mode.value = PlayerLayoutPreferences.decode(
     sp.getString(PlayerLayoutPreferences.key),
   );
+  // 短剧功能开关：同 `DramaChannelPreferences` 一样，用手里这份已经读好的
+  // SP 同步套用。**必须在外壳页面挂载之前**设好 —— 异步读的那些做法（含
+  // 只挂 `unawaited` 不 await）会让关闭短剧的机器首帧先画 4 项、下一帧收成
+  // 3 项，肉眼可见闪一下。这里已经不是 IO，不会把测试的 fake-async 闸门卡住。
+  DramaFeaturePreferences.instance.load(sp);
   // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
   // 页面在 initState 同步取用，首帧不会先闪「推荐」。
   DramaChannelPreferences.load(sp);
