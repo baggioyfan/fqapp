@@ -666,6 +666,8 @@ void main() {
     await _flush(tester);
     expect(session.players, hasLength(2), reason: '兜底只给一次');
     expect(find.textContaining('重试'), findsWidgets);
+    // 软解也解不了：这时才把「视频解析失败」如实交给用户。
+    expect(find.text('视频解析失败'), findsOneWidget);
   });
 
   testWidgets('decoding-format-unsupported never switches to software', (

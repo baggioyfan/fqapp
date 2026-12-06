@@ -140,12 +140,14 @@ void main() {
     expect(session.players, isEmpty);
   });
 
+  // 4001–4004 不在这里：它们是解码类失败，会先静默换软解重来一次，
+  // 第一次不提示用户（见 player_page_loading_test 的软解用例）。
+  // 这里的取值是「第一次就得如实报错」的码。
   for (final scenario in [
     (code: 2001, status: null, title: '网络连接异常'),
     (code: 2002, status: null, title: '加载超时'),
     (code: 2004, status: 403, title: '视频暂时无法播放'),
     (code: 2004, status: 500, title: '播放服务暂时不可用'),
-    (code: 4003, status: null, title: '视频解析失败'),
   ]) {
     testWidgets(
       'native ${scenario.code}/${scenario.status} is explained without leaking its message',
