@@ -26,6 +26,9 @@ class BookComment {
     this.isAuthor = false,
     this.userId = '',
     this.groupId = '',
+    this.dateSuffixText = '',
+    this.collapsedByServer = false,
+    this.hiddenByPermission = false,
   });
 
   final String id;
@@ -45,6 +48,17 @@ class BookComment {
   final bool isAuthor;
   final String userId;
   final String groupId;
+
+  /// Server-rendered relative time (官方 `date_suffix_text`), e.g. 「刚刚」.
+  /// Empty means the payload carried none and the local formatter is used.
+  final String dateSuffixText;
+
+  /// 官方 `comment_expand_status`: the server already folded this comment.
+  final bool collapsedByServer;
+
+  /// 官方 `permission_executed_by`: the comment was hidden by a moderator, so
+  /// the list must show a placeholder instead of the body.
+  final bool hiddenByPermission;
 
   /// Upstream scores are 0-10; the五角星 row shows halves of that.
   double get stars => (score.clamp(0, 10)) / 2;
@@ -263,7 +277,21 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
       baseMap['user_id_str'] ?? baseMap['user_id'] ?? userMap['user_id'],
     ),
     groupId: _string(comment['group_id'] ?? commonMap['group_id']),
+    dateSuffixText: _string(commonMap['date_suffix_text']),
+    collapsedByServer: _flag(commonMap['comment_expand_status']),
+    hiddenByPermission: _flag(
+      comment['permission_executed_by'] ?? commonMap['permission_executed_by'],
+    ),
   );
+}
+
+/// Truthiness for a server flag that may arrive as bool, number or string.
+bool _flag(dynamic value) {
+  if (value == null) return false;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  final text = value.toString().trim();
+  return text.isNotEmpty && text != '0' && text.toLowerCase() != 'false';
 }
 
 /// 回复数在几个地方出现过：段评放在 `comment.stat.reply_count`，书评列表放在

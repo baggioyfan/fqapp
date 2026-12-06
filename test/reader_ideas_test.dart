@@ -166,7 +166,8 @@ void main() {
       expect(find.text('最新'), findsNothing);
       expect(find.text('第 1 段 · 12'), findsNothing);
       expect(find.text('“对不起......”'), findsNothing);
-      expect(find.text('暂无评论'), findsOneWidget);
+      // 空态现在是一整块插画区（D8），文案随官方改成「这里缺个灵魂评论」。
+      expect(find.byKey(const Key('reader-ideas-empty')), findsOneWidget);
     });
 
     testWidgets('opens on the first paragraph and shows its comments', (
@@ -199,14 +200,15 @@ void main() {
       expect(find.text('4'), findsOneWidget);
       expect(find.text('回复 2'), findsOneWidget);
       expect(find.text('2024-02-29'), findsOneWidget);
-      // The date belongs below the body, aligned with the reply affordance.
+      // The date stays below the body; the expandable reply affordance is on
+      // its own row below the metadata line.
       expect(
         tester.getTopLeft(find.text('2024-02-29')).dy,
         greaterThan(tester.getBottomLeft(find.text('这段太真实了')).dy),
       );
       expect(
-        tester.getTopLeft(find.text('2024-02-29')).dy,
         tester.getTopLeft(find.text('回复 2')).dy,
+        greaterThan(tester.getTopLeft(find.text('2024-02-29')).dy),
       );
     });
 
@@ -649,7 +651,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('本章还没有段评'), findsOneWidget);
+      expect(find.byKey(const Key('reader-ideas-empty')), findsOneWidget);
       expect(find.text('0条评论'), findsOneWidget);
     });
   });
@@ -718,6 +720,56 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ReaderIdeasSheet), findsNothing);
       expect(find.byType(ReaderPage), findsOneWidget);
+    });
+
+    testWidgets('long-pressing a commented paragraph offers 段评', (
+      tester,
+    ) async {
+      final resolved = <String>[];
+      await pumpReader(
+        tester,
+        ideasLoader: (_) async => _ideas(),
+        commentResolver: (itemId, paragraph, _) async {
+          resolved.add('$itemId:${paragraph.paraIndex}');
+          return const BookCommentPage(
+            comments: [BookComment(id: 'a1', text: '第一段的段评')],
+          );
+        },
+      );
+      final paragraph = find.byKey(const ValueKey('reader-paragraph-0'));
+      await tester.ensureVisible(paragraph);
+      await tester.pumpAndSettle();
+      await tester.longPress(paragraph);
+      await tester.pumpAndSettle();
+
+      // The bubble stays the primary entry; this one covers paragraphs whose
+      // bubble the reader is not drawing (long press 命中段落 → para_index).
+      expect(find.byKey(const ValueKey('reader-action-ideas')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('reader-action-ideas')));
+      await tester.pumpAndSettle();
+
+      expect(resolved, ['c1:0']);
+      expect(find.text('第一段的段评'), findsOneWidget);
+      // The panel quotes the paragraph it was opened from, not the first one.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('reader-ideas-quote')),
+          matching: find.textContaining('对不起'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a paragraph without ideas gets no 段评 action', (tester) async {
+      await pumpReader(tester, ideasLoader: (_) async => _ideas());
+      final paragraph = find.byKey(const ValueKey('reader-paragraph-1'));
+      await tester.ensureVisible(paragraph);
+      await tester.pumpAndSettle();
+      await tester.longPress(paragraph);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('reader-action-ideas')), findsNothing);
+      expect(find.byKey(const ValueKey('reader-action-copy')), findsOneWidget);
     });
 
     testWidgets('closing the sheet in e-ink mode does not blank the page', (

@@ -24,6 +24,13 @@ enum ReaderParagraphAction {
   removeUnderline,
   bookmark,
   missedChange,
+
+  /// 段评 — shown only for a whole paragraph that actually carries ideas. The
+  /// official reader reaches the same panel from the in-text bubble, from a long
+  /// press (`长按任意段落即可添加`) and from a swipe; the bubble is the primary
+  /// entry here, this one covers paragraphs whose bubble the reader is not
+  /// drawing.
+  ideas,
 }
 
 /// Floating action bar for a long-pressed paragraph or a dragged selection.
@@ -75,6 +82,10 @@ class ReaderParagraphMenu extends StatelessWidget {
   final bool showListening;
   final bool showBookmark;
   final bool showAi;
+
+  /// Whole-paragraph 段评 entry; the page sets it only when the pressed
+  /// paragraph has ideas to show.
+  final bool showIdeas;
   final double? maxWidth;
 
   /// True when the bar sits below the touched line. Kept because the reader
@@ -96,6 +107,7 @@ class ReaderParagraphMenu extends StatelessWidget {
     this.showListening = true,
     this.showBookmark = false,
     this.showAi = false,
+    this.showIdeas = false,
     this.maxWidth,
     this.belowAnchor = true,
   });
@@ -107,9 +119,13 @@ class ReaderParagraphMenu extends StatelessWidget {
     bool showListening = true,
     bool showBookmark = false,
     bool showAi = false,
+    bool showIdeas = false,
   }) {
     final base = paragraphScoped ? (showListening ? 3 : 2) : 2;
-    return base + (showBookmark ? 1 : 0) + (showAi ? 1 : 0);
+    return base +
+        (showBookmark ? 1 : 0) +
+        (showAi ? 1 : 0) +
+        (showIdeas ? 1 : 0);
   }
 
   /// Clamped top-left for the bar anchored at [anchor] (window coordinates),
@@ -133,6 +149,7 @@ class ReaderParagraphMenu extends StatelessWidget {
     bool showListening = true,
     bool showBookmark = false,
     bool showAi = false,
+    bool showIdeas = false,
     double avoidBottom = 0,
     bool classic = false,
   }) {
@@ -143,6 +160,7 @@ class ReaderParagraphMenu extends StatelessWidget {
       showListening: showListening,
       showBookmark: showBookmark,
       showAi: showAi,
+      showIdeas: showIdeas,
     );
     // The classic bar's arrow takes layout space and its items are narrower
     // and shorter; both numbers must match what the widget renders or the bar
@@ -205,6 +223,13 @@ class ReaderParagraphMenu extends StatelessWidget {
                     label: '从本段听',
                     onTap: () => onAction(ReaderParagraphAction.listen),
                   ),
+                if (showIdeas)
+                  _Item(
+                    key: const ValueKey('reader-action-ideas'),
+                    icon: CupertinoIcons.chat_bubble,
+                    label: '段评',
+                    onTap: () => onAction(ReaderParagraphAction.ideas),
+                  ),
                 _Item(
                   key: const ValueKey('reader-action-copy'),
                   icon: CupertinoIcons.doc_on_doc,
@@ -258,6 +283,7 @@ class ReaderParagraphMenu extends StatelessWidget {
       showListening: showListening,
       showBookmark: showBookmark,
       showAi: showAi,
+      showIdeas: showIdeas,
     );
     final barWidth = count * _classicItemWidth + _classicMultiPadding * 2;
     // The caller anchors the bar against the overlay's local width; the
@@ -307,6 +333,13 @@ class ReaderParagraphMenu extends StatelessWidget {
                       icon: LucideIcons.headphones,
                       label: '从本段听',
                       onTap: () => onAction(ReaderParagraphAction.listen),
+                    ),
+                  if (showIdeas)
+                    _ClassicItem(
+                      key: const ValueKey('reader-action-ideas'),
+                      icon: LucideIcons.message_square,
+                      label: '段评',
+                      onTap: () => onAction(ReaderParagraphAction.ideas),
                     ),
                   _ClassicItem(
                     key: const ValueKey('reader-action-copy'),

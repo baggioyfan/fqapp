@@ -16,6 +16,16 @@ extension _ReaderPageIdeas on _ReaderPageState {
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (!mounted || generation != _loadGeneration) return;
       if (chapter.itemId != widget.chapters[_index].itemId) return;
+      final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
+      final previous = _ideasCache[cacheKey];
+      _ideasCache[cacheKey] = (version: chapter.version, ideas: ideas);
+      while (_ideasCache.length > 12) {
+        _ideasCache.remove(_ideasCache.keys.first);
+      }
+      final unchanged =
+          previous?.version == chapter.version &&
+          _sameChapterIdeas(previous!.ideas, ideas);
+      if (unchanged) return;
       _setState(() {
         _ideas = ideas;
         ++_ideasRevision;
@@ -60,13 +70,64 @@ extension _ReaderPageIdeas on _ReaderPageState {
     ),
   );
 
+  /// Resting height for the 段评 panel, as a fraction of the space it is given.
+  ///
+  /// Mirrors 官方 `ParaCommentDialogConfig.init_view_height_percent` together
+  /// with `above_comment_px`: when the opening touch point is known, the panel
+  /// tops out just below that paragraph's rect so the text being discussed
+  /// stays on screen. Without an anchor the screenshot-measured 0.69 stands.
+  double _ideasPanelFactor(Offset? anchor) {
+    const fallback = 0.69;
+    if (anchor == null) return fallback;
+    // 段落矩形来自选区几何注册表：同一份 box/painter，paged 模式下只算本页可见的那段。
+    final rect = _marksScope?.geometry.blockRectAt(anchor);
+    if (rect == null) return fallback;
+    final viewport = MediaQuery.sizeOf(context).height;
+    if (viewport <= 0) return fallback;
+    return (1 - (rect.bottom + 8) / viewport).clamp(0.45, 0.94);
+  }
+
+  /// Text of the paragraph the 段评 panel is quoting.
+  ///
+  /// The official panel prints `ParagraphComment.para_src_content` — the
+  /// upstream echoes the paragraph back with every comment so the panel never
+  /// re-reads the chapter. The reader already holds exactly that text as a
+  /// [ChapterParagraph] block, so it is looked up here instead of being shipped
+  /// twice over the wire.
+  String? _paragraphQuoteText(int paraIndex) {
+    for (final block in _chapterContent.blocks) {
+      if (block is ChapterParagraph && block.paraIndex == paraIndex) {
+        return block.text;
+      }
+    }
+    return null;
+  }
+
+  /// Whether [paraIndex] carries any ideas at all.
+  ///
+  /// Deliberately looser than [ParagraphIdeas.showsBubble]: the long-press
+  /// entry exists precisely for paragraphs whose in-text bubble the reader is
+  /// not drawing (gated channel, lite mode, title) but which still have
+  /// comments to read.
+  bool _paragraphHasIdeas(int paraIndex) {
+    for (final paragraph in _ideas.paragraphs) {
+      if (paragraph.paraIndex == paraIndex) return paragraph.hasIdeas;
+    }
+    return false;
+  }
+
   Future<void> _showIdeas({
     int? focusParaIndex,
     Chapter? sourceChapter,
     ChapterIdeas? sourceIdeas,
+    Offset? anchor,
   }) async {
     final ideaSnapshot = sourceIdeas ?? _ideas;
     if (ideaSnapshot.isEmpty) return;
+    // 官方 `above_comment_px`: keep the paragraph under discussion visible above
+    // the list. Only the long-press entry knows where it pressed; the bubble
+    // entry keeps the screenshot-matched resting height.
+    final initialFactor = _ideasPanelFactor(anchor);
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
     final replyLoader = _ideasReplyLoader(
@@ -86,9 +147,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: false,
-        backgroundColor: _effectivePreset.isDark
-            ? _effectivePreset.panelColor
-            : Colors.white,
+        // 官方 bottombar/t.java 把面板根 View 设为 readerConfig.getBackgroundColor()：
+        // 段评面板与阅读页同色，羊皮纸/护眼绿/雾蓝/墨水屏下都成立。
+        backgroundColor: _effectivePreset.sheetColor,
         // E-ink (#57): a dimmed scrim forces a full-screen gray wash and
         // ghosts on e-ink. Transparent keeps the page readable behind the
         // sheet; tapping outside still dismisses it.
@@ -99,15 +160,21 @@ extension _ReaderPageIdeas on _ReaderPageState {
           borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
         ),
         clipBehavior: Clip.antiAlias,
-        builder: (context) => FractionallySizedBox(
+        builder: (context) => ReaderIdeasPanel(
           // Match the supplied official screenshot, keeping the paragraph visible
-          // above the comments. Note: 2026-09-11-reader-paragraph-bubble.md.
-          heightFactor: 0.69,
+          // above the comments (`init_view_height_percent` / `enable_expand`).
+          // Note: 2026-09-11-reader-paragraph-bubble.md,
+          // E:\aaa\fq\段评_反编译\README.md §2.
+          initialFactor: initialFactor,
+          handleColor: _effectivePreset.isDark
+              ? _effectivePreset.mutedTextColor.withValues(alpha: 0.5)
+              : Colors.black.withValues(alpha: 0.18),
           child: ReaderIdeasSheet(
             ideas: ideaSnapshot,
             preset: _effectivePreset,
             // Each bubble opens only that paragraph's comments.
             initialParaIndex: focusParaIndex,
+            quoteOf: _paragraphQuoteText,
             loadComments: (paragraph, cursor) async {
               final resolver = widget.commentResolver;
               if (resolver != null) {
@@ -123,8 +190,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
             replyLoader: replyLoader,
-            // 官方段评面板不用点开就能在楼层下看到回复；这里开启自动预览。
-            autoPreviewReplies: true,
             authorId: widget.bookDetail?.author.id ?? '',
             loadAuthorId: replyLoader == null
                 ? null
@@ -165,11 +230,12 @@ extension _ReaderPageIdeas on _ReaderPageState {
     ParagraphIdeas paragraph,
     String ideaVersion,
     String? cursor,
-  ) {
+  ) async {
+    final version = chapter.version.isNotEmpty ? chapter.version : ideaVersion;
     return ApiClient.instance.paragraphComments(
       widget.bookId,
       chapter.itemId,
-      itemVersion: chapter.version.isNotEmpty ? chapter.version : ideaVersion,
+      itemVersion: version,
       paraIndex: paragraph.paraIndex,
       cursor: cursor,
     );
@@ -202,4 +268,28 @@ extension _ReaderPageIdeas on _ReaderPageState {
       itemVersion: itemVersion,
     );
   }
+}
+
+/// Full data comparison, not just bubble counts. The same number of comments
+/// can move to a different paragraph (or change ids/content) while the bubble
+/// decoration stays identical; that still has to refresh the sheet data.
+bool _sameChapterIdeas(ChapterIdeas a, ChapterIdeas b) {
+  if (identical(a, b)) return true;
+  if (a.itemVersion != b.itemVersion ||
+      a.paragraphs.length != b.paragraphs.length) {
+    return false;
+  }
+  for (var i = 0; i < a.paragraphs.length; i++) {
+    final left = a.paragraphs[i];
+    final right = b.paragraphs[i];
+    if (left.paraIndex != right.paraIndex ||
+        left.count != right.count ||
+        left.userCount != right.userCount ||
+        left.isAuthor != right.isAuthor ||
+        !listEquals(left.commentIds, right.commentIds) ||
+        !mapEquals(left.channelCounts, right.channelCounts)) {
+      return false;
+    }
+  }
+  return true;
 }

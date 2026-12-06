@@ -176,6 +176,13 @@ extension _ReaderPageSelection on _ReaderPageState {
       return null;
     }
     final underlined = _selectionUnderlined;
+    // 段评 entry: whole-paragraph long presses only, and only when the pressed
+    // paragraph actually carries comments. Naming the block from the selection
+    // start is what the other whole-paragraph actions already do.
+    final pressedPara = selection.isWholeParagraph
+        ? _chapterLayout?.blockAtOffset(selection.start)?.paraIndex
+        : null;
+    final showIdeas = pressedPara != null && _paragraphHasIdeas(pressedPara);
     var anchor = _selectionBarAnchor;
     Offset? topAnchor;
     var avoidBottom = _controlsVisible
@@ -235,6 +242,10 @@ extension _ReaderPageSelection on _ReaderPageState {
       safeArea: EdgeInsets.zero,
       underlined: underlined,
       avoidBottom: avoidBottom,
+      // 条子实际只渲染这两项：听书入口由工具栏承担（见下方 showListening 的说明），
+      // 段评只在按到真的有段评的整段时出现 —— 宽度/翻转都按同一组数量算。
+      showListening: false,
+      showIdeas: showIdeas,
       classic: AppUiScope.isClassic(context),
     );
     return Positioned(
@@ -248,6 +259,7 @@ extension _ReaderPageSelection on _ReaderPageState {
         // 第一段），书签和 AI 校对各有自己的入口。上游经典条默认带
         // 「从本段听」，这里关掉，免得点到一个没有实现的按钮。
         showListening: false,
+        showIdeas: showIdeas,
         isDark: preset.isDark,
         belowAnchor: below,
         onAction: (action) {
@@ -326,6 +338,16 @@ extension _ReaderPageSelection on _ReaderPageState {
       case ReaderParagraphAction.removeUnderline:
         await _toggleSelectionUnderline(
           add: action == ReaderParagraphAction.underline,
+        );
+      case ReaderParagraphAction.ideas:
+        final paraIndex = layout.blockAtOffset(selection.start)?.paraIndex;
+        if (paraIndex == null) return;
+        // Hand over the finger position: the panel uses it to keep the pressed
+        // paragraph visible above the list, which is what the official
+        // `ParaCommentDialogConfig.above_comment_px` buys.
+        await _showIdeas(
+          focusParaIndex: paraIndex,
+          anchor: _selectionBarAnchor,
         );
     }
   }

@@ -19,6 +19,7 @@ class CommentReply {
     this.userAvatar = '',
     this.diggCount = 0,
     this.createdAt,
+    this.replyToUserName = '',
   });
 
   final String id;
@@ -27,6 +28,12 @@ class CommentReply {
   final String userName;
   final String userAvatar;
   final int diggCount;
+
+  /// Who this reply answers (官方 `reply_to_user_info`).
+  ///
+  /// Rendered as 「回复 @昵称：」 in front of the body, with the theme's
+  /// mention colour. Empty for a first-level reply to the comment itself.
+  final String replyToUserName;
   final DateTime? createdAt;
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
@@ -68,6 +75,7 @@ class CommentReply {
       userAvatar: _string(baseMap['user_avatar']),
       diggCount: _int(statMap['digg_count']),
       createdAt: _timestamp(common['create_timestamp']),
+      replyToUserName: _replyToNickname(raw['reply_to_user_info']),
     );
   }
 }
@@ -133,6 +141,24 @@ int _int(dynamic value) {
 }
 
 /// Seconds upstream; milliseconds tolerated.
+/// Nickname inside 官方 `reply_to_user_info`.
+///
+/// The official payload nests it as `user_info.base_info.nick_name`; the flat
+/// `nick_name` / `user_name` forms are accepted so a shape change degrades to
+/// the prefix disappearing rather than to a crash.
+String _replyToNickname(dynamic raw) {
+  if (raw is! Map) return '';
+  final user = raw['user_info'];
+  final base = user is Map ? user['base_info'] : null;
+  final baseMap = base is Map ? base : const {};
+  return _string(
+    baseMap['nick_name'] ??
+        baseMap['user_name'] ??
+        raw['nick_name'] ??
+        raw['user_name'],
+  );
+}
+
 DateTime? _timestamp(dynamic value) {
   final raw = value is int ? value : int.tryParse('$value');
   if (raw == null || raw <= 0) return null;

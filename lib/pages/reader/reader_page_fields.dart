@@ -27,6 +27,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _replacementGeneration = 0;
 
   ChapterIdeas _ideas = ChapterIdeas.empty;
+  /// 最近几章段评数据的快照，用来判断重进章节时是否真的变了（只有版本与
+  /// 全部段评内容都一致才跳过刷新）。
+  final _ideasCache = <String, ({String version, ChapterIdeas ideas})>{};
   bool _loading = true;
   bool _progressReady = false;
   double _lastPosition = 0;
