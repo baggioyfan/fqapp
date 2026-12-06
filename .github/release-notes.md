@@ -1,44 +1,45 @@
 ## 本版要点
 
-**桌面端（macOS / Linux）在线播放修好了**
+**段评面板按官方重做，顺带把播放的兜底补齐**
 
-上一版（`v1.0.207-fq1`）之后只做了一件事：把「本机每一集都播不起来」这条修掉，
-其余功能与 fq1 一致。
+自 `v1.0.207-fq2` 起同化了上游 12-04～12-05 的段评系列（9 个提交），并修了两处播放健壮性。
 
-### 修复：桌面播放器通道根本没装起来
+### 段评：面板、条目、入口
 
-现象是取地址明明成功（`api GET /videos 200`，约 0.3–0.9 s），`create` 却在 **1 ms 内**
-失败，日志里 `errorCode` / `httpStatusCode` 全是 null，并跟一条
-`MissingPluginException(No implementation found for method listen on channel
-fqapp/native_player/events)` —— 不是 CDN 403，是播放器通道不存在。
+- **面板可拖拽展开**：按官方 `init_view_height_percent` / `enable_expand` 起手，能往上拖；
+  长按段落时用选区几何把面板顶停在被评段落之下。
+- **长按整段的入口**：长按真正带段评的整段，选区条会多一个「段评」，走 `para_index`，
+  和正文气泡共用同一张面板。
+- **条目补齐**：原文引用、@提及配色、服务端相对时间（`date_suffix_text`）、折叠/屏蔽态、
+  「回复 @某人」的归属、复制菜单、头像滚动轨道、空态插画与骨架屏。
+- **回复改成点开才拉**：不再预先请求；失败可重试，重试不清已显示的内容。
+  「暂无回复」是终态，不再挂一个注定为空的点击入口。
+- **数据空间对上了**：回复按 `(comment_source, comment_type, group_type, server_channel)`
+  四元组请求，段评用 `503/1/1/38`，失败退 `501` 书评命名空间；只在同一本书复用命中的组合。
 
-根因在 11-23 那次「桌面端整体换上游 Fluent 基底」：`DesktopPlatform.initialize()` 的首行
-守卫被写成「仅 Windows」，macOS 与 Linux 直接 return，`PlatformChannels.invoke/events`
-从未装配，`NativePlayer` 于是退回真正的 MethodChannel（一个没人接的通道）。
+### 播放：解码崩了自动换软解
 
-连带失效的三处：
+硬解中途崩（media3 的 4001–4004）不再直接把错误页甩给用户：同一个地址、同一份密钥，
+只把解码器换成 software，从崩的那一刻续播一次。只给一次名额，手动「重试」后才会复位；
+4005（硬软都解不了）不兜底，照旧报错。
 
-- **桌面在线播放**（macOS / Linux）：每一集都失败，只有缓存下来的离线文件能播。
-- **听书 TTS 初始化**：`initializeSpeech()` 在 return 之后，从未执行。
-- **关窗前把进度推回 WebDAV**：依赖 `setPreventClose` → `beforeClose`，同样没装配 ——
-  macOS 上的「关窗口自动同步」从 11-23 起其实一次都没跑过。
+顺带修了 Surface 失效时的重绑：切后台 / 悬浮窗回来，如果 Surface 已经不合法就不再绑上去，
+等下一次有效的 Surface 到了再重试，而不是绑到一个死 Surface 上黑屏。
 
-改法：通道装配抽成 `installPlatformChannels()`，按「是否桌面平台」判定，并放在
-`initialize` 的最前面（它不依赖任何插件，先装再初始化窗口与 media_kit）。标题栏样式
-按平台分开：Windows 保持 Fluent 的无边框自绘壳，macOS / Linux 回到系统标题栏，红黄绿
-三个按钮与拖拽行为跟系统一致。
+### Linux 包进 Release
 
-新增 3 条守卫用例：macOS 必须装配、Linux 必须装配、Android 不装配。这段装配此前
-一条测试都没有盯着，正是它能静默挂掉一周的原因。
+Arch 包（`*.pkg.tar.zst`）构建成功就随 Release 一并挂出，不再需要手工补传；构建失败
+不影响 Android / macOS 发版（它不在发布判定的依赖链里）。
 
 **内建质量**
 
-- CI 实测：analyze 无告警 + 全量 Dart 测试通过（含新增的 3 条通道守卫）。
+- CI 实测：analyze 无告警 + 全量 Dart 测试通过（含新增的段评面板/条目/主题/按需回复
+  用例与软解兜底三条）。
 
 ## 升级必读
 
 签名与 `v1.0.204-fq2` 及之后的各版本**相同**（正式证书 `7d5397aa…3cde7a`）；
-versionName 仍是 `1.0.207`，versionCode 从 `216` 提到 `217` —— 可直接覆盖安装，
+versionName 仍是 `1.0.207`，versionCode 从 `217` 提到 `218` —— 可直接覆盖安装，
 书架、进度、时长都保留。
 
 仍在更早 debug 签名（`13f6a184…d9ac`）上的机器必须卸载重装 —— 清单 `android:allowBackup="false"`，
@@ -56,6 +57,8 @@ versionName 仍是 `1.0.207`，versionCode 从 `216` 提到 `217` —— 可直�
 - **上游正在灰度 bytevc2（H.266 私有外壳）片源，本 fork 仍不内置 H.266 解码器。**
   取流声明 `device_level=5`，服务端正常会给 H.265，不会拿到 bytevc2；若某集所有档位
   都只给 bytevc2，仍会提示「这一集暂时无法播放」。桌面端也没有可用的 VVC 硬解通路。
+- **换软解兜底只救「解码器崩」，不救「片源本身解不了」**：4005 与不支持的编码仍直接报错，
+  此时重试是唯一动作。
 - **播放统计里的码率、带宽、解码器来自 Android 原生通道**：桌面端没有这条通道，
   相应字段显示为不可用，其余项（分辨率、位置、倍速、加载来源）照常。
 - 取流走的是上游当前行为（F21 = 312）。上游若再次调整报文字段，需要跟着上游协议仓库更新。
@@ -64,9 +67,9 @@ versionName 仍是 `1.0.207`，versionCode 从 `216` 提到 `217` —— 可直�
   设置页会显示为不支持，其它功能不受影响。
 - 老板键在 macOS 上由 `scripts/build_macos.sh` 在构建时覆盖 `MainFlutterWindow.swift` 注入；
   直接用 Xcode 编译（不走脚本）时没有全局热键。
-- Windows 便携包 `*-windows-x64.zip` 解压即用，未做真机验收。**本版已勾选构建。**
-- Linux Arch 包（`*.pkg.tar.zst`）属于实验性构建：容器里能编出来，但没有做过安装、朗读、
-  播放的真机验证。它不进发布流程的自动上传，是**手工补传**到本页的，装坏了请当作预期内。
+- Windows 便携包 `*-windows-x64.zip` 解压即用，未做真机验收。**本版未勾选构建。**
+- Linux Arch 包属于实验性构建：容器里能编出来，但没有做过安装、朗读、播放的真机验证。
+  本版勾选构建，成功才出现在本页。
 - 亮度手势只在**翻页**阅读模式下生效；滚动阅读模式里上下滑是滚正文，不接管。
 - 桌面端没有这条原生亮度桥，手势自动失效（不报错）。
 - WebDAV 地址必须指向一个**已存在的子目录**（坚果云等不允许在根目录建文件）。
@@ -74,10 +77,9 @@ versionName 仍是 `1.0.207`，versionCode 从 `216` 提到 `217` —— 可直�
 
 ## 校验
 
-- APK：`arm64-v8a`，versionName `1.0.207` / versionCode `217`，显示名「什锦铺」
+- APK：`arm64-v8a`，versionName `1.0.207` / versionCode `218`，显示名「什锦铺」
 - macOS：universal，要求 macOS 13+
-- Windows：x64 便携包（本版带）
-- Linux：Arch 包，实验性，手工补传
+- Linux：Arch 包，实验性（本版勾选构建）
 - 本版为全量重新编译：analyze 无告警 + 全量测试通过 + APK 签名与 16 KiB 对齐校验
   + 包内 Mach-O 架构校验
 - 文件名的准确拼写与体积见本页末尾「资产」一节（发版时按实际上传的文件生成），
