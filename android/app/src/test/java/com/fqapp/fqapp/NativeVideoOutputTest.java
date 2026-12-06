@@ -2,10 +2,12 @@ package com.fqapp.fqapp;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -33,6 +35,9 @@ public class NativeVideoOutputTest {
         restoredSurface = mock(Surface.class);
         when(producer.getSurface()).thenReturn(firstSurface, restoredSurface);
         when(producer.id()).thenReturn(23L);
+        // Mockito 的默认值是 false，而真实 Surface 在有效期内是 true。
+        when(firstSurface.isValid()).thenReturn(true);
+        when(restoredSurface.isValid()).thenReturn(true);
         output = new NativeVideoOutput(player, producer);
     }
 
@@ -64,7 +69,9 @@ public class NativeVideoOutputTest {
         order.verify(producer).getSurface();
         order.verify(player).setVideoSurface(restoredSurface);
         verifyNoMoreInteractions(player, producer);
-        verifyNoInteractions(firstSurface, restoredSurface);
+        // Surface 的 release 归 Flutter 所有；这里只能读 isValid()，不该碰它。
+        verify(firstSurface, never()).release();
+        verify(restoredSurface, never()).release();
     }
 
     @Test
@@ -83,7 +90,9 @@ public class NativeVideoOutputTest {
         order.verify(player).release();
         order.verify(producer).release();
         verifyNoMoreInteractions(player, producer);
-        verifyNoInteractions(firstSurface, restoredSurface);
+        // Surface 的 release 归 Flutter 所有；这里只能读 isValid()，不该碰它。
+        verify(firstSurface, never()).release();
+        verify(restoredSurface, never()).release();
     }
 
     @Test
@@ -112,7 +121,22 @@ public class NativeVideoOutputTest {
         output.release();
         verify(player).release();
         verify(producer).release();
-        verifyNoInteractions(firstSurface);
+        verify(firstSurface, never()).release();
+    }
+
+    /**
+     * 生产端在被回收后可能短暂返回一个已经失效的 Surface。绑它既不会出画，
+     * 还会把「需要一个 Surface」的状态清掉 —— 必须保留待重绑，等下一次回调。
+     */
+    @Test
+    public void invalidSurfaceKeepsTheRebindPending() {
+        when(firstSurface.isValid()).thenReturn(false);
+        output.attach();
+        verify(player, never()).setVideoSurface(any(Surface.class));
+
+        // 下一次回调拿到有效 Surface 才真正绑上。
+        output.onSurfaceAvailable();
+        verify(player).setVideoSurface(restoredSurface);
     }
 
     @Test

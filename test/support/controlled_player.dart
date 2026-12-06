@@ -62,8 +62,14 @@ class ControlledNativePlayer extends FakeNativePlayer {
   }
 
   @override
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) async {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    String? decoderOverride,
+  }) async {
     calls.add('create:$cdnUrl');
+    createdDecoderOverrides.add(decoderOverride);
     await createGate?.future;
     if (disposed) throw StateError('Player disposed during creation');
     _created = true;

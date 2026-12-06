@@ -504,15 +504,29 @@ class NativePlayer {
   static const _reopenTimeout = Duration(seconds: 15);
 
   /// 起播位置（毫秒）：> 0 才下发；原生在 prepare() 前应用，不是装载后再 seek。
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) {
+  ///
+  /// [decoderOverride] 只给「解码失败后换软解重来一次」用（见
+  /// `player_page.dart` 的 `_retryOnDecoderFailure`）：默认仍取用户在设置里
+  /// 选的偏好，只有在明确要兜底的那一次尝试才强制 `software`。
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    String? decoderOverride,
+  }) {
     if (_disposed) {
       return Future<int>.error(StateError('NativePlayer is disposed'));
     }
     if (_createFuture == null) _resetPlaybackStatistics();
-    return _createFuture ??= _create(cdnUrl, keyHex, startMs);
+    return _createFuture ??= _create(cdnUrl, keyHex, startMs, decoderOverride);
   }
 
-  Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
+  Future<int> _create(
+    String cdnUrl,
+    String keyHex,
+    int? startMs,
+    String? decoderOverride,
+  ) async {
     _ensureGlobalListener();
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
@@ -526,7 +540,8 @@ class NativePlayer {
             if (startMs != null && startMs > 0) 'startPositionMs': startMs,
             // 解码器偏好必须是**已解析的值**：create 在起播关键路径上，await 读盘会让没有
             // 初始化插件的测试与冷启动挂住；由 `DecoderPreferenceCache` 在启动/变更时维护。
-            'videoDecoder': DecoderPreferenceCache.current.name,
+            // 兜底那一次由调用方直接给 `software`，其余一律用用户偏好。
+            'videoDecoder': decoderOverride ?? DecoderPreferenceCache.current.name,
             // 纯音频播放器才带上变速引擎：视频用内建 Sonic（音频与视频必须同步计时），
             // 只有听书能选系统混音器变速（issue #129）。值同样取内存里的偏好（启动时
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。

@@ -28,6 +28,18 @@ internal class NativeVideoOutput(
     private var swapped = false
 
     /**
+     * 解码器当前绑定的那个 Surface（`setVideoSurface` 的实参）。
+     *
+     * 只用来回答一件事：清理时该不该 `clearVideoSurface()`。清理回调可能在
+     * 解码器已经换到别的 Surface（悬浮窗、软解换 SurfaceTexture）之后才到，
+     * 那时再清一次会把刚刚绑好的那一份打掉，界面就是黑的。
+     */
+    private var boundSurface: Surface? = null
+
+    /** 最近一次从 producer 拿到的 Surface，用于和 [boundSurface] 比身份。 */
+    private var producerSurface: Surface? = null
+
+    /**
      * True while the decoder renders to the floating overlay instead of the
      * Flutter texture. While floating, producer callbacks must not clear the
      * overlay surface; they only record that the Flutter surface needs a
@@ -53,19 +65,30 @@ internal class NativeVideoOutput(
         if (!needsSurface) return
         // A restored producer may return a different Surface. Never keep the
         // Surface returned before cleanup or bind it back to the decoder.
-        player.setVideoSurface(producer.surface)
-        needsSurface = false
+        val surface = producer.surface
+        producerSurface = surface
+        // 绑定失败（Surface 已经无效）时不能把 needsSurface 清掉，否则要等
+        // 下一次回调才可能重绑 —— 而这时候画面是黑的。
+        needsSurface = !bindPlayerSurface(surface)
     }
 
     override fun onSurfaceCleanup() {
         // Producer callbacks no longer own the replacement SurfaceTexture.
         if (released || swapped) return
-        val wasNeeding = needsSurface
         needsSurface = true
         // While floating the overlay owns the surface; only remember that the
         // Flutter side will need a rebind later.
-        if (floating || wasNeeding) return
-        player.clearVideoSurface()
+        if (floating) {
+            producerSurface = null
+            return
+        }
+        // 只在解码器确实还绑在 producer 那个 Surface 上时才清：换到悬浮窗或
+        // 软解 SurfaceTexture 之后清一次，等于把还在用的输出打掉。
+        if (boundSurface != null && boundSurface === producerSurface) {
+            player.clearVideoSurface()
+            boundSurface = null
+        }
+        producerSurface = null
     }
 
     /** Detach the Flutter texture so the decoder can render to the floating overlay. */
@@ -73,12 +96,13 @@ internal class NativeVideoOutput(
         if (released) return
         floating = true
         player.clearVideoSurface()
+        boundSurface = null
     }
 
     /** Bind the decoder to the floating overlay's surface. */
     fun attachFloating(surface: Surface) {
         if (released) return
-        player.setVideoSurface(surface)
+        bindPlayerSurface(surface)
     }
 
     /**
@@ -90,13 +114,14 @@ internal class NativeVideoOutput(
         if (released) return
         floating = false
         player.clearVideoSurface()
+        boundSurface = null
         // After a #2 swap the current Flutter surface is the SurfaceTexture
         // entry, not the producer.
         if (needsSurface) return
         if (swapped) {
-            surfaceTextureSurface?.let { player.setVideoSurface(it) }
+            surfaceTextureSurface?.let { bindPlayerSurface(it) }
         } else {
-            player.setVideoSurface(producer.surface)
+            bindPlayerSurface(producer.surface)
         }
     }
 
@@ -119,6 +144,7 @@ internal class NativeVideoOutput(
         val surface = Surface(entry.surfaceTexture())
         try {
             if (!floating) player.setVideoSurface(surface)
+            if (!floating) boundSurface = surface
         } catch (error: Throwable) {
             try {
                 surface.release()
@@ -145,6 +171,23 @@ internal class NativeVideoOutput(
         } catch (_: Throwable) {
         }
         return entry.id()
+    }
+
+    /**
+     * 把解码器绑到 [surface]，并记下它作为当前绑定的那一份。
+     *
+     * 返回 false 表示这次没绑上：Surface 已经失效（生产端在被回收后会短暂返回
+     * 无效 Surface）。调用方必须保留「还需要一个 Surface」的状态，等下一次
+     * 回调重试 —— 同化上游 #591 里 `bindPlayerSurface` 的前半段。
+     *
+     * setVideoSurface 自己抛的异常**不吞**：创建阶段绑不上必须让 handleCreate
+     * 看到并回收资源（见 NativeVideoOutputTest 的 failedInitialBinding 用例）。
+     */
+    private fun bindPlayerSurface(surface: Surface): Boolean {
+        if (!surface.isValid) return false
+        player.setVideoSurface(surface)
+        boundSurface = surface
+        return true
     }
 
     fun rotationCorrection(formatRotationDegrees: Int): Int =

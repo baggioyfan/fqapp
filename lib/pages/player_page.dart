@@ -153,6 +153,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 让用户对着加载封面干等四十多秒。
   static const _autoRetryBudget = Duration(seconds: 20);
 
+  /// media3 里「解码器这一侧出问题」的错误码，换软解有机会救回来：
+  ///
+  /// - 4001 `ERROR_CODE_DECODER_INIT_FAILED` 解码器初始化失败
+  /// - 4002 `ERROR_CODE_DECODER_QUERY_FAILED` 查不到可用解码器
+  /// - 4003 `ERROR_CODE_DECODING_FAILED` 解码中途失败（最常见的硬解崩）
+  /// - 4004 `ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES` 硬解说超出能力
+  ///
+  /// 4005（格式不支持）不在内：那是「硬软都解不了」，换软解只会再失败一次。
+  static const _decoderFailureCodes = {4001, 4002, 4003, 4004};
+
   /// 下一集取流地址的预取提前量：本集**只剩这么多**时才去取。
   ///
   /// 2026-10-24 之前是「起播 750ms 后立刻取」。这个改动本身并不解决 403 ——
@@ -181,6 +191,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _attemptOffline = false;
   bool _attemptManualRetry = false;
   bool _attemptAutoplay = true;
+
+  /// 这次尝试是否已经在用软解（上一次因为解码失败换过来的）。
+  bool _attemptSoftwareDecode = false;
+
+  /// 本次播放是否已经为解码失败换过一次软解。
+  ///
+  /// 一次就够：同一台机器的硬解坏了，换软解后要么能播、要么就是这条流
+  /// 本身解不了，再换一次只是让用户多等一轮。手动重试会把它复位 —— 那是
+  /// 用户明确要求「再来一次」，不是自动兜底。
+  bool _softwareDecodeFallbackUsed = false;
   NativePlayer? _player;
   Timer? _progressTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
@@ -1433,8 +1453,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     bool refresh = false,
     bool autoplay = true,
     bool autoRetry = false,
+    bool softwareDecode = false,
     int retryDepth = 0,
     DateTime? retryDeadline,
+    int? resumeAtMs,
   }) async {
     if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
     _loadTrace?.finish('superseded');
@@ -1445,12 +1467,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _attemptOffline = false;
     _attemptManualRetry = refresh && !autoRetry;
     _attemptAutoplay = autoplay;
+    _attemptSoftwareDecode = softwareDecode;
+    // 非自动重试（首次加载、切集、用户手动重试）都算「新的一轮播放」，
+    // 把软解兜底的名额还回去。
+    if (!autoRetry) _softwareDecodeFallbackUsed = false;
     final index = _index;
     final episode = widget.eps[index];
     final trace = _loadTrace = _diagnostics.begin(
       attempt: generation,
       episode: index + 1,
-      trigger: autoRetry
+      trigger: softwareDecode
+          ? 'softwareDecode'
+          : autoRetry
           ? 'autoRetry'
           : refresh
           ? 'retry'
@@ -1555,12 +1583,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final initialPosition = !_hasDisplayed && index == widget.startIndex
           ? widget.startPosition
           : null;
-      final requestedMs = listenResumeMs >= 0
-          ? listenResumeMs.toDouble()
-          : initialPosition?.inMilliseconds.toDouble() ?? savedPosition * 1000;
+      final requestedMs = resumeAtMs?.toDouble() ??
+          (listenResumeMs >= 0
+              ? listenResumeMs.toDouble()
+              : initialPosition?.inMilliseconds.toDouble() ?? savedPosition * 1000);
       // 记录已播到末尾的不给起播位置（从头播）；记录没时长时由首个时长事件再校正。
       final startMs =
-          (listenResumeMs >= 0 ||
+          (resumeAtMs != null ||
+                  listenResumeMs >= 0 ||
                   initialPosition != null ||
                   resumeEpisodeIndex(saved, widget.eps) == index) &&
               requestedMs.isFinite &&
@@ -1573,7 +1603,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final player = candidate = widget.playerFactory?.call() ?? NativePlayer();
       _player = player;
       try {
-        await player.create(source.url, source.keyHex, startMs: startMs);
+        await player.create(
+          source.url,
+          source.keyHex,
+          startMs: startMs,
+          // 只在「解码失败换软解」那一次强制软件解码；其余走用户偏好。
+          decoderOverride: softwareDecode ? 'software' : null,
+        );
       } catch (_) {
         // 建播放器失败基本是 CDN 拒了这次取流（`status=403`）。403 是**这份
         // 地址**的问题，不是这次请求的问题：实测同一地址连打 3 次全被拒，每次
@@ -1723,6 +1759,40 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return true;
   }
 
+  /// 解码器失败时换软解重来一次（同地址、同密钥、从当前位置接着播）。
+  ///
+  /// 与 [_retryBeforeFirstFrame] 是两条不同的兜底。那一类失败是「这份地址被
+  /// 拒」——换地址才有机会，原地重来必然复现；这一类是「这台机器的硬解码器
+  /// 崩了」——地址毫无关系，换地址纯属白等（所以 [_retryableFailure] 把
+  /// 4001–4005 明确排除在外）。真正的解法是换解码器：原生侧本来就有
+  /// `VideoDecoderPreference.SOFTWARE`（`SoftwareOnlyCodecSelector`，只保留
+  /// AOSP 软解、没有就退回默认），从 Dart 侧为这一次 create 指定即可。
+  ///
+  /// 上游 #589 是在 Kotlin 里销毁重建播放器来做到这件事；fork 的解码器偏好
+  /// 本来就由 Dart 下传（`videoDecoder` 参数），所以放在这一层更小、也不碰
+  /// 那条自研的 CryptoDataSource 取流链。
+  bool _retryOnDecoderFailure(Object error) {
+    if (!mounted || _switchingSeries) return false;
+    if (error is! NativePlaybackException) return false;
+    final code = error.errorCode;
+    if (code == null || !_decoderFailureCodes.contains(code)) return false;
+    if (_attemptSoftwareDecode || _softwareDecodeFallbackUsed) return false;
+    _softwareDecodeFallbackUsed = true;
+    // 已经起播就从当前位置续播；还没出首帧就交给存档进度（此时 position 常是 0）。
+    final resumeMs = _hasDisplayed ? _player?.position.inMilliseconds : null;
+    unawaited(
+      _loadVideo(
+        autoplay: _attemptAutoplay,
+        autoRetry: true,
+        softwareDecode: true,
+        retryDepth: _attemptRetryDepth,
+        retryDeadline: _attemptRetryDeadline,
+        resumeAtMs: resumeMs != null && resumeMs > 0 ? resumeMs : null,
+      ),
+    );
+    return true;
+  }
+
   /// 这次失败是不是「换一份地址就可能好」的那一类。
   ///
   /// 签名地址是一次性凭证：403/404 是这份地址被拒，5xx/408/429 是边缘抖动，
@@ -1766,6 +1836,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 编码不受支持是确定结论：静默重来只会再拿到同一种编码，直接给出原因
     // （上游 19404f1d）。
     if (issue.retryable && _retryBeforeFirstFrame(error)) return;
+    // 解码器崩了（4001–4004）：同一个地址换软解再来一次，与上面那条互斥 ——
+    // 那类错误码的 issue 本来就不标 retryable，这里也不看它。
+    if (_retryOnDecoderFailure(error)) return;
     _sources.invalidate(widget.eps[_index].itemId);
     _prefetchTimer?.cancel();
     _prefetchTimer = null;

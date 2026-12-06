@@ -260,6 +260,10 @@ class FakeNativePlayer extends NativePlayer {
 
   /// create 收到的起播位置（毫秒，按序）：原生把它当初始播放位置。
   final createdStartMs = <int>[];
+
+  /// create 收到的解码器覆盖值（按序）：`null` 表示走用户偏好，
+  /// `'software'` 表示这一次是解码失败后的软解兜底。
+  final createdDecoderOverrides = <String?>[];
   Duration currentPosition = const Duration(seconds: 20);
   Duration totalDuration;
   bool isPlaying = false;
@@ -323,9 +327,15 @@ class FakeNativePlayer extends NativePlayer {
   }
 
   @override
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) async {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    String? decoderOverride,
+  }) async {
     calls.add('create:$cdnUrl');
     createdKeys.add(keyHex);
+    createdDecoderOverrides.add(decoderOverride);
     // 与生产一致：只有正数才下发 startPositionMs，0 等同于从头播。
     if (startMs != null && startMs > 0) {
       createdStartMs.add(startMs);

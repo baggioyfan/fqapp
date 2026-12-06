@@ -612,6 +612,77 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  // 上游 #589（4003 硬解崩了切软解续播）的 fork 版：解码器偏好本来就由 Dart
+  // 下传（create 的 `videoDecoder` 参数），所以兜底放在这一层 —— 同地址、
+  // 同密钥，只把这一次的解码器指定成 software，并从当前位置接着播。
+  testWidgets('decoder failure retries once with software decoding', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final first = session.players.single;
+    first.emitFirstFrame();
+    await _flush(tester);
+    expect(first.createdDecoderOverrides, [null]);
+
+    // 播到 42 秒时硬解崩了：media3 把这种失败报成 4003。
+    first.currentPosition = const Duration(seconds: 42);
+    first.errors.add(
+      const NativePlaybackException('Playback failed', errorCode: 4003),
+    );
+    // 兜底是「重开一次加载」，比单纯报错多一轮异步：多抽几次。
+    await _flush(tester);
+    await _flush(tester);
+
+    expect(session.players, hasLength(2), reason: '解码失败要重开一次播放器');
+    final second = session.players.last;
+    // 关键三件事：换软解、不重新取流（内容接口只被打过一次）、从崩的那一刻续播。
+    expect(second.createdDecoderOverrides, ['software']);
+    expect(session.requests, ['1'], reason: '兜底不换地址，不该再请求一次内容');
+    expect(second.createdStartMs, [42000]);
+  });
+
+  testWidgets('a second decoder failure falls through to the error page', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    session.players.single.emitFirstFrame();
+    await _flush(tester);
+
+    session.players.single.errors.add(
+      const NativePlaybackException('Playback failed', errorCode: 4003),
+    );
+    await _flush(tester);
+    await _flush(tester);
+    expect(session.players, hasLength(2));
+
+    // 软解再崩就是这条流本身解不了 —— 不能再开第三个，要如实报错。
+    session.players.last.errors.add(
+      const NativePlaybackException('Playback failed', errorCode: 4003),
+    );
+    await _flush(tester);
+    await _flush(tester);
+    expect(session.players, hasLength(2), reason: '兜底只给一次');
+    expect(find.textContaining('重试'), findsWidgets);
+  });
+
+  testWidgets('decoding-format-unsupported never switches to software', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    session.players.single.emitFirstFrame();
+    await _flush(tester);
+
+    // 4005 是「硬软都解不了」，换软解只会再失败一次。
+    session.players.single.errors.add(
+      const NativePlaybackException('Playback failed', errorCode: 4005),
+    );
+    await _flush(tester);
+    expect(session.players, hasLength(1));
+  });
 }
 
 Map<String, dynamic> _source(String id) => {

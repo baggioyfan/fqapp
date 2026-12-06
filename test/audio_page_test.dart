@@ -1093,9 +1093,19 @@ class _AudioPlayer extends ControlledNativePlayer {
   }
 
   @override
-  Future<int> create(String cdnUrl, String keyHex, {int? startMs}) {
+  Future<int> create(
+    String cdnUrl,
+    String keyHex, {
+    int? startMs,
+    String? decoderOverride,
+  }) {
     keys.add(keyHex);
-    return super.create(cdnUrl, keyHex, startMs: startMs);
+    return super.create(
+      cdnUrl,
+      keyHex,
+      startMs: startMs,
+      decoderOverride: decoderOverride,
+    );
   }
 }
 
