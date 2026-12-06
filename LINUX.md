@@ -68,7 +68,11 @@ keys. Do not assume older binaries can read newer data; use a separate synthetic
 profile first, and restore a matching backup only through the documented app
 recovery path. Never delete data/keyring to bypass startup errors.
 
-CI uploads one experimental artifact and never publishes a Release. Local
-packaging tests, an isolated installation/Xvfb startup, CI execution and physical
+CI uploads one experimental artifact. When a release dispatch enables Linux and
+the build succeeds, the same package is attached to that Release as an optional
+asset; Linux is deliberately absent from the release gate, so a failed or skipped
+Linux build never blocks the Android/macOS release and leaves the asset off the
+release page instead of shipping half a package. Local packaging tests, an
+isolated installation/Xvfb startup, CI execution and physical
 Wayland/X11/audio/keyring/schema acceptance are separate evidence. Real hardware,
 upgrade/downgrade schemas and licensing remain release gates; see DEVELOPMENT.md.

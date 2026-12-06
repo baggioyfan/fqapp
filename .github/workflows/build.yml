@@ -17,8 +17,9 @@ on:
   # 交付基线是 APK + macOS universal 包：一次 dispatch 就全出（`macos` 默认
   # 勾选），Release 至少挂这两个资产 + build-info。Windows 便携包是可选的
   # **可发布**资产：默认不勾（一台 runner 约 45 分钟），勾了且构建成功就随
-  # release_tag 一并挂进 Release，没勾则完全不参与发版判定。Linux 仍只进
-  # Artifacts，不进 Release 资产（LINUX.md 红线 4）。
+  # release_tag 一并挂进 Release，没勾则完全不参与发版判定。Linux 同理：
+  # 勾了且构建成功才挂 .pkg.tar.zst，失败或没勾就不出现在 Release 上，也
+  # 不参与发版判定（见 LINUX.md 末段的实验性说明）。
   push:
     # 打 tag 仍出包：tag 推送不走 paths 过滤（native-crypto 在 v1.0.117
     # tag 推送时已跑过一次可作证），所以推 v* 会触发一次完整构建，APK 在
@@ -74,8 +75,9 @@ on:
         default: true
       linux:
         # 实验性：Arch 容器里编得出包，但没有 Linux 桌面做安装/朗读/播放实测。
-        # 默认关闭；产物只进 Artifacts，不进 Release（见 LINUX.md 红线 4）。
-        description: 同时构建 Linux Arch 包（实验性，未做真机验证，不随 Release 发布）
+        # 默认关闭。填了 release_tag 时，**构建成功就随 Release 发布**；
+        # 失败或没勾则只留 Artifacts，且不挡发版（它是可选产物，不在 needs 里）。
+        description: 同时构建 Linux Arch 包（实验性，未做真机验证；成功才随 Release 发布，失败不影响发版）
         required: false
         type: boolean
         default: false
@@ -805,9 +807,10 @@ jobs:
       contents: read
 
   # Linux 是实验性构建：Arch 容器里能编出包，但我们没有 Linux 桌面做安装、
-  # 朗读、播放的实测（见 LINUX.md 的红线 4）。所以它默认不跑、不进 Release
-  # 资产、也不在 publish 的 needs 里 —— 发包不受 Linux 影响，Linux 挂了也不
-  # 会挡住发包。要出包时勾 linux（或 dispatch 时 input linux=true）。
+  # 朗读、播放的实测（见 LINUX.md 的红线 4）。所以它默认不跑，也不在 publish
+  # 的 needs 里 —— Linux 挂了不会挡住发包。要出包时勾 linux（或 dispatch 时
+  # input linux=true）；勾了且构建成功，publish 会把 .pkg.tar.zst 一并挂到
+  # Release（那一步是 `continue-on-error`，拿不到就当没有）。
   #
   # 为什么不另开 linux.yml：一次 dispatch 想把三个平台都拿出来时，多一个
   # workflow 就要多一次手动点，而且 artifact/Release 的组装逻辑要跨文件对
@@ -955,8 +958,10 @@ jobs:
     # windows 在 needs 里，但判定放宽成 `success || skipped`：它是可选产物
     # （默认不勾），没勾时整个 job skipped，不能因此挡住发版；反过来勾了就
     # 必须成功 —— 用户点了「要 Windows」，发出去的版本却没有，比不发更糟。
-    # linux 仍不在 needs 里：产物只当 Artifacts 供人下载试装，不进 Release
-    # 资产（LINUX.md 红线 4），也就不能让它拖住发版。
+    # linux 不在 needs 里：它是可选产物（默认不勾），且没有真机验收。勾了并且
+    # 构建成功，下面「Download the Linux artifact」那一步会把 .pkg.tar.zst 挂上
+    # Release；构建失败时那一步 continue-on-error 直接跳过 —— 发包不受 Linux
+    # 影响，也不会因为「点了要 Linux 但没拿到」而卡住基线两个包的发版。
     if: >-
       !cancelled()
       && github.event_name == 'workflow_dispatch'
@@ -1006,6 +1011,17 @@ jobs:
           name: fqapp-windows-x64-preview
           path: release
 
+      - name: Download the Linux artifact
+        # 可选：只有勾了 linux 才有这个 artifact；失败时不留半成品让 Release
+        # 带着坏包，所以整步 continue-on-error，拿不到当没有。
+        if: inputs.linux
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          # 与 linux job 的上传名一致（build.yml 里 fqapp-linux-arch-<sha>）。
+          name: fqapp-linux-arch-${{ github.sha }}
+          path: release/linux
+
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1033,6 +1049,9 @@ jobs:
           info_src="$(find release -name 'build-info.txt' -print -quit)"
           # Windows 是可选资产：没勾 windows 时这里为空，不是错误。
           win_src="$(find release -name 'fqapp-windows-x64-preview.zip' -print -quit)"
+          # Linux 同理，而且多一层：勾了但构建失败时 artifact 不存在，
+          # 下载步骤已经 continue-on-error 放过，这里照样是空。
+          linux_src="$(find release -name '*.pkg.tar.zst' -print -quit)"
           for f in "$apk_src" "$mac_src" "$info_src"; do
             if [ -z "$f" ]; then
               echo "::error::发布资产缺失（APK / macOS universal zip / build-info.txt）" >&2
@@ -1053,6 +1072,12 @@ jobs:
           if [ -n "$win_src" ]; then
             cp "$win_src" "dist/fqapp-$RELEASE_TAG-windows-x64.zip"
             assets+=("dist/fqapp-$RELEASE_TAG-windows-x64.zip")
+          fi
+          # 命名与 republish.yml 保持一致（那边补传时用同一个文件名），
+          # 这样「republish 补传」和「这里直接发」两种来源的资产名不会分叉。
+          if [ -n "$linux_src" ]; then
+            cp "$linux_src" "dist/fqapp-$RELEASE_TAG-linux-x86_64.pkg.tar.zst"
+            assets+=("dist/fqapp-$RELEASE_TAG-linux-x86_64.pkg.tar.zst")
           fi
           ls -l dist
 
@@ -1089,6 +1114,9 @@ jobs:
             # 免得摘要里写了一个不存在的资产。
             if [ -f "dist/fqapp-$RELEASE_TAG-windows-x64.zip" ]; then
               printf -- '- `fqapp-%s-windows-x64.zip` — Windows 10/11 便携包，解压即用（未做真机验收）\n' "$RELEASE_TAG"
+            fi
+            if [ -f "dist/fqapp-$RELEASE_TAG-linux-x86_64.pkg.tar.zst" ]; then
+              printf -- '- `fqapp-%s-linux-x86_64.pkg.tar.zst` — Arch Linux x86_64 包，实验性（未做真机验收）\n' "$RELEASE_TAG"
             fi
             printf -- '- `build-info.txt` — Rust 核心与签名指纹\n'
           } >> "$GITHUB_STEP_SUMMARY"
