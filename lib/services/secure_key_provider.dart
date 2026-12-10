@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'app_log.dart';
 import 'linux_libsecret_key_store.dart';
+import 'migrating_secure_key_storage.dart';
 import 'secure_key_storage.dart';
 
 export 'secure_key_storage.dart';
@@ -62,14 +64,52 @@ class SecureKeyProvider {
 
   /// Cooldown after a failed key load: lookups within one startup return the
   /// cached failure instead of each waiting out the full storage timeout.
-  /// A later retry (e.g. the bootstrap retry button after the cooldown)
-  /// attempts the platform channel again.
+  /// Manual startup retries clear this cooldown via [retryFailedLoads].
   static const _failureCooldown = Duration(seconds: 30);
 
   final SecureKeyStorage _storage;
   final Map<String, Uint8List> _cache = {};
   final Map<String, Future<Uint8List?>> _pending = {};
   final Map<String, DateTime> _failedAt = {};
+  bool _hiveKeyCorrupted = false;
+  bool _hiveKeyResetPending = false;
+
+  /// Only an authenticated-decryption error from a Hive key *read* qualifies.
+  /// Timeouts, missing channels and failed writes must never authorize a reset.
+  bool get isHiveKeyCorrupted => _hiveKeyCorrupted;
+
+  /// Prevents plaintext degradation if persisting the replacement key fails.
+  bool get isHiveKeyResetPending => _hiveKeyResetPending;
+
+  bool get canResetHiveKey =>
+      defaultTargetPlatform == TargetPlatform.android && isHiveKeyCorrupted;
+
+  /// Called only after the user confirms and the old encrypted boxes have
+  /// been quarantined. Never touches the independent device-pool key.
+  Future<void> resetCorruptedHiveKey() async {
+    await _pending[hiveBoxKeyName];
+    if (!canResetHiveKey) throw StateError('当前 Hive 密钥故障不允许重置');
+    // Keep ownership until deletion actually finishes: a late deletion must
+    // not race the creation of the replacement key.
+    if (_storage case final MigratingSecureKeyStorage migrating) {
+      await migrating.deleteHiveKeyForReset(hiveBoxKeyName);
+    } else {
+      await _storage.delete(hiveBoxKeyName);
+    }
+    _cache.remove(hiveBoxKeyName);
+    _failedAt.remove(hiveBoxKeyName);
+    _hiveKeyCorrupted = false;
+    _hiveKeyResetPending = true;
+  }
+
+  /// Lets an explicit retry re-read unavailable keys without discarding valid
+  /// keys or starting another operation alongside an in-flight load.
+  void retryFailedLoads() {
+    _failedAt.clear();
+    // The reset action belongs to the latest startup attempt. A subsequent
+    // unrelated startup error must not keep an old Keystore failure armed.
+    _hiveKeyCorrupted = false;
+  }
 
   Future<Uint8List?> getOrCreateKey({String name = hiveBoxKeyName}) {
     final cached = _cache[name];
@@ -87,7 +127,22 @@ class SecureKeyProvider {
 
   Future<Uint8List?> _loadOrCreate(String name) async {
     try {
-      final stored = await _storage.read(name).timeout(storageTimeout);
+      String? stored;
+      if (name == hiveBoxKeyName) _hiveKeyCorrupted = false;
+      try {
+        // Linux 密钥操作持有所有权直到完成；超时的写绝不能与「重试再造一把
+        // 新钥匙」赛跑（上游语义，libsecret 串行队列已保证）。
+        stored = await (defaultTargetPlatform == TargetPlatform.linux
+            ? _storage.read(name)
+            : _storage.read(name).timeout(storageTimeout));
+      } catch (error) {
+        if (name == hiveBoxKeyName) {
+          _hiveKeyCorrupted =
+              error is PlatformException &&
+              (error.message?.contains('AEADBadTag') ?? false);
+        }
+        rethrow;
+      }
       if (stored != null) {
         try {
           final decoded = base64Decode(stored);
@@ -103,8 +158,9 @@ class SecureKeyProvider {
       final fresh = Uint8List.fromList(Hive.generateSecureKey());
       await _storage.write(name, base64Encode(fresh)).timeout(storageTimeout);
       _cache[name] = fresh;
+      if (name == hiveBoxKeyName) _hiveKeyResetPending = false;
       return fresh;
-    } catch (error) {
+    } catch (error, stack) {
       // Secure storage unavailable (or wedged past the timeout): record the
       // failure so the rest of this startup degrades immediately instead of
       // each caller waiting out another timeout. Callers decide how to
@@ -116,6 +172,7 @@ class SecureKeyProvider {
       // keychain looks like a wiped library rather than a permission problem.
       AppLog.w('secure-key', '取不到 $name，本次启动按无密钥降级', error: error);
       _failedAt[name] = DateTime.now();
+      AppLog.w('keys', '读取或保存加密密钥失败（$name）', error: error, stack: stack);
       return null;
     }
   }
@@ -129,5 +186,7 @@ class SecureKeyProvider {
     _cache.clear();
     _pending.clear();
     _failedAt.clear();
+    _hiveKeyCorrupted = false;
+    _hiveKeyResetPending = false;
   }
 }

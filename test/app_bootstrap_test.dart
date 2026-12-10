@@ -1,15 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/encrypted_hive.dart';
+import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/secure_key_provider.dart';
+import 'package:fqapp/services/startup_failure.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/pump_until.dart';
+import 'support/secure_key_storage_mock.dart';
 
 /// 推进到 [text] 出现为止：每次「走过一小段模拟时间」再「给一小段真实时间」。
 ///
@@ -34,6 +44,226 @@ Future<void> _waitForText(WidgetTester tester, String text) async {
 }
 
 void main() {
+  // Initialize the shared log queue outside widget tests' fake clock.
+  setUpAll(() => AppLog.instance.resetForTest());
+
+  for (final failure in ['delete', 'write']) {
+    testWidgets(
+      'reset $failure failure returns to diagnostics with the new error',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final provider = SecureKeyProvider.instance;
+        provider.resetForTest();
+        final values = mockSecureKeyStorage();
+        const channel = MethodChannel('fqapp/secure_keys');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        late Directory directory;
+        await tester.runAsync(() async {
+          directory = await Directory.systemTemp.createTemp(
+            'fqapp-reset-error-',
+          );
+          Hive.init(directory.path);
+        });
+        var broken = true;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final args = call.arguments as Map;
+          final key = args['key'] as String;
+          switch (call.method) {
+            case 'read':
+              if (broken) {
+                throw PlatformException(
+                  code: 'KEYSTORE',
+                  message: 'AEADBadTag',
+                );
+              }
+              return values[key];
+            case 'delete':
+              if (failure == 'delete') {
+                throw PlatformException(
+                  code: 'delete-failed',
+                  message: 'new reset error',
+                );
+              }
+              values.remove(key);
+              broken = false;
+              return null;
+            case 'write':
+              throw PlatformException(
+                code: 'write-failed',
+                message: 'new reset error',
+              );
+          }
+          throw MissingPluginException();
+        });
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          provider.resetForTest();
+          messenger.setMockMethodCallHandler(channel, null);
+          debugDefaultTargetPlatformOverride = null;
+          await tester.runAsync(() async {
+            await Hive.close();
+            await directory.delete(recursive: true);
+          });
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: app.AppBootstrap(
+              initializer: () async {
+                if (await provider.getOrCreateKey() == null) {
+                  throw StateError('key unavailable');
+                }
+              },
+              child: const Text('ready'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('重置加密数据并进入'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('确认重置'));
+        await tester.pumpAndSettle();
+        expect(find.text('无法读取本地数据'), findsOneWidget);
+        expect(find.text('ready'), findsNothing);
+        expect(
+          tester.widget<SelectableText>(find.byType(SelectableText)).data,
+          contains('new reset error'),
+        );
+        expect(provider.canResetHiveKey, failure == 'delete');
+      },
+    );
+  }
+
+  testWidgets(
+    'corrupt Hive key requires confirmation, quarantines and reinitializes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      SharedPreferences.setMockInitialValues({});
+      final provider = SecureKeyProvider.instance;
+      provider.resetForTest();
+      final values = mockSecureKeyStorage();
+      const channel = MethodChannel('fqapp/secure_keys');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      late Directory directory;
+      late String oldEntry;
+      late List<int> oldCiphertext;
+      await tester.runAsync(() async {
+        directory = await Directory.systemTemp.createTemp(
+          'fqapp-reset-bootstrap-',
+        );
+        Hive.init(directory.path);
+        final history = await EncryptedHive.openBox(Hive, 'history');
+        await history.put('old', {'id': 'old', 'title': 'unrecoverable'});
+        await Hive.close();
+        oldEntry = values[SecureKeyProvider.hiveBoxKeyName]!;
+        oldCiphertext = File(
+          '${directory.path}/history_enc.hive',
+        ).readAsBytesSync();
+      });
+      provider.resetForTest();
+      FlutterSecureStorage.setMockInitialValues({});
+      var broken = true;
+      final deleted = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        final key = args['key'] as String;
+        switch (call.method) {
+          case 'read':
+            if (broken && key == SecureKeyProvider.hiveBoxKeyName) {
+              throw PlatformException(
+                code: 'KEYSTORE',
+                message: 'AEADBadTagException',
+              );
+            }
+            return values[key];
+          case 'delete':
+            deleted.add(key);
+            values.remove(key);
+            broken = false;
+            return null;
+          case 'write':
+            values[key] = args['value'] as String;
+            return null;
+        }
+        throw MissingPluginException();
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        provider.resetForTest();
+        messenger.setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = null;
+        await tester.runAsync(() async {
+          await Hive.close();
+          await directory.delete(recursive: true);
+        });
+      });
+      var attempts = 0;
+      late Future<void> initialization;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: app.AppBootstrap(
+            initializer: () => initialization = tester
+                .runAsync<Object?>(() async {
+                  try {
+                    attempts++;
+                    // fork 没有上游的 AI 阅读模块：初始化面 = 历史 + 书架。
+                    await LibraryStore.instance.init();
+                    await ShelfStore.instance.init();
+                    return null;
+                  } catch (error) {
+                    return error;
+                  }
+                })
+                .then((error) {
+                  if (error != null) throw error;
+                }),
+            child: const Text('reset ready'),
+          ),
+        ),
+      );
+      await initialization.catchError((_) {});
+      await tester.pumpAndSettle();
+      expect(find.text('重置加密数据并进入'), findsOneWidget);
+      expect(find.textContaining('请先重启手机'), findsOneWidget);
+      await tester.tap(find.text('重置加密数据并进入'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('无法解密、无法找回'), findsOneWidget);
+      for (final label in [
+        '历史记录',
+        '点赞',
+        '书架分组',
+        '新手引导',
+        '听书离线索引',
+        '明文箱',
+        '账号侧数据',
+      ]) {
+        expect(find.textContaining(label), findsWidgets);
+      }
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(deleted, isEmpty);
+      expect(values[SecureKeyProvider.hiveBoxKeyName], oldEntry);
+      await tester.tap(find.text('重置加密数据并进入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认重置'));
+      await tester.pump();
+      await initialization;
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('reset ready'), findsOneWidget);
+      expect(deleted, [SecureKeyProvider.hiveBoxKeyName]);
+      expect(values[SecureKeyProvider.hiveBoxKeyName], isNot(oldEntry));
+      expect(Hive.box<dynamic>('history_enc').isEmpty, isTrue);
+      expect(ShelfStore.instance.isReady, isTrue);
+      final preserved = Directory(
+        '${directory.path}/quarantine',
+      ).listSync(recursive: true).whereType<File>().single;
+      expect(preserved.readAsBytesSync(), oldCiphertext);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('retrying initialization retains existing Hive history', (
     tester,
   ) async {
@@ -209,6 +439,7 @@ void main() {
   testWidgets('main renders a retryable screen when the data directory fails', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     var attempts = 0;
     final messenger =
@@ -229,15 +460,22 @@ void main() {
     // flutter_test 会在测试体结束时断言这两个 foundation 调试变量未被改动，
     // 所以必须在**测试体内**还原（addTearDown 跑在不变量检查之后，太晚）。
     try {
-      await tester.pump();
-      await tester.pump();
+      await pumpUntilFound(tester, find.text('无法读取本地数据'));
       expect(tester.takeException(), isNull);
       expect(find.text('无法读取本地数据'), findsOneWidget);
-      expect(find.textContaining('private-storage-path'), findsNothing);
+      expect(find.text(StartupStage.hive.hint), findsOneWidget);
+      expect(find.textContaining('可用空间'), findsNothing);
+      expect(find.textContaining('private-storage-path'), findsOneWidget);
+      final failure = AppLog.instance.entries.lastWhere(
+        (entry) => entry.tag == 'startup',
+      );
+      expect(failure.message, contains('阶段：Hive'));
+      expect(failure.message, contains('private-storage-path'));
+      expect(failure.message, contains('getApplicationDocumentsDirectory'));
       expect(attempts, 1);
       await tester.tap(find.text('重试'));
       await tester.pump();
-      await tester.pump();
+      await pumpUntilFound(tester, find.text('无法读取本地数据'));
       expect(attempts, 2);
       expect(find.text('无法读取本地数据'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -246,5 +484,84 @@ void main() {
       // 模拟时钟只在 pump 时清微任务，测试体最后一句之后不再有 pump。
       AppLog.instance.resetForTestSync();
     }
+  });
+
+  testWidgets('retry button re-reads the key during the failure cooldown', (
+    tester,
+  ) async {
+    final key = base64Encode(List<int>.generate(32, (i) => i));
+    mockSecureKeyStorage();
+    final provider = SecureKeyProvider.instance;
+    provider.resetForTest();
+    AppLog.instance.clear();
+    const channel = MethodChannel('fqapp/secure_keys');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var fail = true;
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'read');
+      reads++;
+      if (fail) {
+        throw PlatformException(code: 'KEYSTORE', message: 'temporary failure');
+      }
+      return key;
+    });
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      provider.resetForTest();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: app.AppBootstrap(
+          initializer: () => StartupFailure.run(StartupStage.history, () async {
+            if (await provider.getOrCreateKey() == null) {
+              throw StateError('encrypted history key unavailable');
+            }
+          }),
+          child: const Text('ready'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reads, 1);
+    expect(find.text('重置加密数据并进入'), findsNothing);
+    expect(find.text(StartupStage.history.hint), findsOneWidget);
+    final failure = AppLog.instance.entries.lastWhere(
+      (entry) => entry.tag == 'startup',
+    );
+    expect(failure.message, contains('阶段：历史记录'));
+    expect(failure.message, contains('encrypted history key unavailable'));
+    expect(failure.message, contains('app_bootstrap_test.dart'));
+    final diagnostics = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(diagnostics, contains('阶段：历史记录'));
+    expect(diagnostics, contains('temporary failure'));
+    expect(diagnostics, contains('app_bootstrap_test.dart'));
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.tap(find.text('复制诊断'));
+    await tester.pump();
+    expect(copied, diagnostics);
+
+    fail = false;
+    expect(await provider.getOrCreateKey(), isNull);
+    expect(reads, 1);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('ready'), findsOneWidget);
+    expect(await provider.getOrCreateKey(), base64Decode(key));
+    expect(tester.takeException(), isNull);
   });
 }

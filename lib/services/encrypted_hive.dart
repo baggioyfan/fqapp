@@ -37,6 +37,50 @@ class EncryptedHive {
   static bool isBoxOpen(HiveInterface hive, String name) =>
       hive.isBoxOpen(encryptedBoxName(name)) || hive.isBoxOpen(name);
 
+  /// Startup-only recovery. Match Hive's exact encrypted filenames, leaving
+  /// plaintext boxes, other files and earlier quarantines alone. The caller
+  /// must quarantine successfully before deleting the damaged Hive key.
+  static Directory quarantineEncryptedBoxes() {
+    final homePath = (Hive as dynamic).homePath as String?;
+    if (homePath == null || homePath.isEmpty) {
+      throw StateError('Hive 尚未初始化，无法隔离加密数据');
+    }
+    final home = Directory(homePath);
+    final pattern = RegExp(r'^(.+_enc)\.(hive|hivec|lock)$');
+    final files = home.listSync(followLinks: false).whereType<File>().where((
+      f,
+    ) {
+      final match = pattern.firstMatch(f.uri.pathSegments.last);
+      if (match == null) return false;
+      // No encrypted box may be in use while its ciphertext is moved. The
+      // bootstrap has awaited every local initializer before showing recovery.
+      if (Hive.isBoxOpen(match[1]!)) {
+        throw StateError('加密箱 ${match[1]} 仍在使用，请重新启动应用后重置');
+      }
+      return true;
+    }).toList();
+    final quarantine = Directory('${home.path}/quarantine')..createSync();
+    final batch = quarantine.createTempSync('hive-');
+    final moved = <(File, String)>[];
+    try {
+      for (final file in files) {
+        final original = file.path;
+        final preserved = file.renameSync(
+          '${batch.path}/${file.uri.pathSegments.last}',
+        );
+        moved.add((preserved, original));
+      }
+    } catch (_) {
+      // Do not leave half the boxes missing after an ordinary rename failure.
+      for (final (file, original) in moved.reversed) {
+        file.renameSync(original);
+      }
+      rethrow;
+    }
+    AppLog.w('hive', '用户确认重置，${files.length} 个加密箱文件已隔离至 ${batch.path}');
+    return batch;
+  }
+
   /// Whether the encrypted box is already on disk.
   ///
   /// Mirrors hive's own layout (`<homePath>/<lowercased name>.hive`, or its
@@ -111,9 +155,13 @@ class EncryptedHive {
     final encName = encryptedBoxName(name);
     if (hive.isBoxOpen(encName)) return hive.box<E>(encName);
 
-    final key = await (keys ?? SecureKeyProvider.instance).getOrCreateKey();
+    final provider = keys ?? SecureKeyProvider.instance;
+    final key = await provider.getOrCreateKey();
     if (key == null) {
-      if (requireEncryption || defaultTargetPlatform == TargetPlatform.linux) {
+      if (provider.isHiveKeyCorrupted ||
+          provider.isHiveKeyResetPending ||
+          requireEncryption ||
+          defaultTargetPlatform == TargetPlatform.linux) {
         throw StateError('加密密钥不可用，拒绝以明文打开 $name');
       }
       // An encrypted box already on disk means an earlier session did have a
@@ -210,9 +258,13 @@ class EncryptedHive {
     final encName = encryptedBoxName(name);
     if (hive.isBoxOpen(encName)) return hive.lazyBox<E>(encName);
 
-    final key = await (keys ?? SecureKeyProvider.instance).getOrCreateKey();
+    final provider = keys ?? SecureKeyProvider.instance;
+    final key = await provider.getOrCreateKey();
     if (key == null) {
-      if (requireEncryption || defaultTargetPlatform == TargetPlatform.linux) {
+      if (provider.isHiveKeyCorrupted ||
+          provider.isHiveKeyResetPending ||
+          requireEncryption ||
+          defaultTargetPlatform == TargetPlatform.linux) {
         throw StateError('加密密钥不可用，拒绝以明文打开 $name');
       }
       if (_encryptedBoxOnDisk(encName)) {

@@ -55,6 +55,7 @@ class LinuxLibsecretKeyStore implements SecureKeyStorage {
   /// Not part of [SecureKeyStorage] (the app only rotates keys by overwrite),
   /// but the store keeps it so a drained keyring can be cleaned up by hand and
   /// so this backend matches the plugin's own surface.
+  @override
   Future<void> delete(String key) => _serial(
     () => Isolate.run(() {
       _withSchema((api, schema) {

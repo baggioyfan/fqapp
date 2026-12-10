@@ -99,4 +99,8 @@ class _ThrowingStorage implements SecureKeyStorage {
   @override
   Future<void> write(String key, String value) async =>
       throw StateError('keyring unavailable');
+
+  @override
+  Future<void> delete(String key) async =>
+      throw StateError('keyring unavailable');
 }

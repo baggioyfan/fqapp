@@ -4,12 +4,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// interface so tests can substitute an in-memory fake instead of driving a
 /// MethodChannel.
 ///
-/// `delete` is intentionally not part of the surface: this app only ever
-/// rotates a key by overwriting it, and every fake in `test/` implements just
-/// these two methods.
+/// `delete` 只有「确认密钥损坏、用户同意重置」这一条路径会走
+/// （[SecureKeyProvider.resetCorruptedHiveKey]）：普通轮换仍是覆盖写。
 abstract interface class SecureKeyStorage {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
+  Future<void> delete(String key);
 }
 
 /// Default backend on every platform except Linux: `flutter_secure_storage`
@@ -39,6 +39,9 @@ class FlutterSecureKeyStorage implements SecureKeyStorage {
   @override
   Future<void> write(String key, String value) =>
       _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: key);
 }
 
 /// In-memory fake for tests and for environments without a platform channel.
@@ -51,5 +54,10 @@ class InMemorySecureKeyStorage implements SecureKeyStorage {
   @override
   Future<void> write(String key, String value) async {
     _values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _values.remove(key);
   }
 }

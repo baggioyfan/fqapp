@@ -15,6 +15,8 @@ import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
+import 'package:fqapp/services/startup_failure.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -88,6 +90,11 @@ void main() {
       // failure page instead of continuing with defaults.
       expect(platform.reads, greaterThan(0));
       expect(find.text('无法读取本地数据'), findsOneWidget);
+      expect(find.text(StartupStage.sharedPreferences.hint), findsOneWidget);
+      expect(
+        AppLog.instance.entries.lastWhere((e) => e.tag == 'startup').message,
+        allOf(contains('SharedPreferences'), contains('read-failed')),
+      );
       expect(find.text('local data ready'), findsNothing);
 
       // Recover the store, then prove the retry entry re-runs the whole chain.

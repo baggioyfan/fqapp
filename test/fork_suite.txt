@@ -11,19 +11,32 @@
 # - 变小了 → 一定是被覆盖/删掉了，先查清再改，别直接调小蒙过去
 #
 # --- fork 独有：外壳 / 品牌 / 主题风格
+
+# --- fork 独有：备份、首页、听书、进度、WebDAV、密钥
+
+# --- 与上游同名，但 fork 往里加过用例（整份 checkout 上游版会连坐）
+
+
+test/app_bootstrap_test.dart              9
 test/app_breakpoints_test.dart               3
 test/app_display_name_test.dart              3
 test/app_theme_style_lock_test.dart          4
-
-# --- fork 独有：备份、首页、听书、进度、WebDAV、密钥
+test/audio_listening_boundaries_test.dart 10
+test/audio_source_retry_test.dart         11
 test/backup_capture_collision_test.dart      4
+test/boss_key_test.dart                      20
+test/classic_shelf_ui_test.dart              27
+test/classic_shell_dock_test.dart           17
 test/desktop_platform_channels_test.dart     3
+test/detail_page_test.dart                   19
+test/encrypted_hive_test.dart             14
 test/home_manual_refresh_test.dart           4
 test/home_tab_alignment_test.dart            3
 test/library_backup_sync_test.dart           15
 test/linux_platform_test.dart                6
 test/listening_anchor_test.dart              11
 test/platform_capabilities_test.dart         5
+test/player_page_loading_test.dart            20
 test/progress_chapter_mirror_test.dart       8
 test/progress_shard_test.dart                18
 test/progress_shard_wire_test.dart           5
@@ -31,8 +44,13 @@ test/read_time_store_test.dart               6
 test/reader_brightness_gesture_test.dart     5
 test/reader_theme_isolation_test.dart        3
 test/secret_store_test.dart                  7
+test/secure_key_migration_test.dart       11
+test/secure_key_provider_test.dart        11
 test/shelf_columns_by_width_test.dart        2
+test/shelf_compact_chrome_test.dart           2
 test/shelf_tombstone_test.dart               7
+test/shell_dock_glass_test.dart               3
+test/startup_prefs_failure_test.dart      1
 test/system_tts_rate_limit_test.dart         6
 test/tablet_shell_navigation_test.dart       4
 test/webdav_auto_sync_lifecycle_test.dart    3
@@ -40,13 +58,3 @@ test/webdav_auto_sync_test.dart              11
 test/webdav_client_test.dart                 35
 test/webdav_config_test.dart                 9
 test/webdav_sync_service_test.dart           20
-
-# --- 与上游同名，但 fork 往里加过用例（整份 checkout 上游版会连坐）
-test/boss_key_test.dart                      20
-test/classic_shelf_ui_test.dart              27
-test/classic_shell_dock_test.dart           17
-test/detail_page_test.dart                   19
-test/player_page_loading_test.dart            20
-test/shelf_compact_chrome_test.dart           2
-test/shell_dock_glass_test.dart               3
-
