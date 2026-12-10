@@ -215,7 +215,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
             },
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-            replyLoader: replyLoader,
+            pagedReplyLoader: replyLoader,
             authorId: widget.bookDetail?.author.id ?? '',
             loadAuthorId: replyLoader == null
                 ? null
@@ -263,6 +263,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       chapter.itemId,
       itemVersion: version,
       paraIndex: paragraph.paraIndex,
+      count: _preferences.paragraphCommentCount,
       cursor: cursor,
     );
   }
@@ -275,7 +276,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Null when the caller injected its own comment data or when a chapter
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
-  Future<CommentReplyPage> Function(BookComment)? _ideasReplyLoader(
+  Future<CommentReplyPage> Function(BookComment, String?)? _ideasReplyLoader(
     Chapter chapter, {
     required int? paraIndex,
     required String itemVersion,
@@ -286,10 +287,12 @@ extension _ReaderPageIdeas on _ReaderPageState {
       return null;
     }
     if (widget.bookId.isEmpty) return null;
-    return (comment) => ApiClient.instance.paragraphCommentReplies(
+    return (comment, cursor) => ApiClient.instance.paragraphCommentReplies(
       widget.bookId,
       chapter.itemId,
       comment,
+      count: _preferences.commentReplyBatchCount,
+      cursor: cursor,
       paraIndex: paraIndex,
       itemVersion: itemVersion,
     );

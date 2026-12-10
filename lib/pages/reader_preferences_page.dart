@@ -697,6 +697,26 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   (value) => value.copyWith(showParagraphBubbles: enabled),
                 ),
               ),
+              _stepperRow(
+                label: '段评预加载条数',
+                value: _value.paragraphCommentCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(paragraphCommentCount: count),
+                ),
+              ),
+              _stepperRow(
+                label: '回复单次展开条数',
+                value: _value.commentReplyBatchCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(commentReplyBatchCount: count),
+                ),
+              ),
               _navRow(label: '点击区域', onTap: _editTapZones),
             ]),
           ],

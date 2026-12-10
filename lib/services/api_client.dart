@@ -1089,6 +1089,7 @@ class ApiClient {
     required String groupId,
     int commentSource = 501,
     int count = 20,
+    String? cursor,
     int? commentType,
     int? groupType,
     int? serverChannel,
@@ -1104,6 +1105,7 @@ class ApiClient {
         'book_id': bookId,
         'comment_source': '$commentSource',
         'count': '$count',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
         // 上游按 (comment_source, comment_type, group_type[, server_channel])
         // 四元组切数据空间，书评是 (501, 2, 1)，段评是 (2, 1, 15, 38)。
         if (commentType != null) 'comment_type': '$commentType',
@@ -1128,11 +1130,15 @@ class ApiClient {
 
   // Prefer the namespace that worked for the last book, never another book's.
   String? _bookWithReviewReplies;
+  final _replyRoutes =
+      <(String, String, String), ({bool paragraph, String group})>{};
 
   Future<CommentReplyPage> paragraphCommentReplies(
     String bookId,
     String chapterId,
     BookComment comment, {
+    int count = 5,
+    String? cursor,
     int? paraIndex,
     String? itemVersion,
   }) async {
@@ -1143,10 +1149,20 @@ class ApiClient {
     };
     final bookReview = (paragraph: false, group: bookId);
     final preferReview = _bookWithReviewReplies == bookId;
+    final routeKey = (bookId, chapterId, comment.id);
+    final continuing = cursor != null && cursor.isNotEmpty;
+    final route = _replyRoutes[routeKey];
+    if (continuing && route == null) {
+      throw const ApiException('回复分页状态已失效，请重新打开段评');
+    }
     final attempts = [
-      if (preferReview) bookReview,
-      for (final group in paragraphGroups) (paragraph: true, group: group),
-      if (!preferReview) bookReview,
+      if (continuing)
+        route!
+      else ...[
+        if (preferReview) bookReview,
+        for (final group in paragraphGroups) (paragraph: true, group: group),
+        if (!preferReview) bookReview,
+      ],
     ];
     Exception? failure;
     // Serial route probing shares one overall deadline: a single namespace can
@@ -1166,6 +1182,8 @@ class ApiClient {
           bookId,
           comment.id,
           groupId: attempt.group,
+          count: count,
+          cursor: cursor,
           commentSource: paragraph ? 503 : 501,
           // 段评回复必须 comment_type=1（503 + type 2 实测 0 条），书评是 2。
           commentType: paragraph ? 1 : 2,
@@ -1176,7 +1194,15 @@ class ApiClient {
           itemVersion: paragraph ? itemVersion : null,
           timeout: remaining,
         );
-        if (page.isNotEmpty) {
+        if (continuing || page.isNotEmpty || page.hasMore) {
+          if (!continuing) {
+            // Keep the cursor in the namespace/group that produced it.
+            // Bound this per-client cache when browsing many books.
+            if (_replyRoutes.length >= 256) {
+              _replyRoutes.remove(_replyRoutes.keys.first);
+            }
+            _replyRoutes[routeKey] = attempt;
+          }
           if (!paragraph) {
             _bookWithReviewReplies = bookId;
           } else if (_bookWithReviewReplies == bookId) {

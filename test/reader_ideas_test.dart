@@ -636,7 +636,7 @@ void main() {
       expect(find.text('重试后的第二页'), findsOneWidget);
     });
 
-    testWidgets('a short first page preloads the next one without scrolling', (
+    testWidgets('a short first page waits for explicit loading', (
       tester,
     ) async {
       final cursors = <String?>[];
@@ -659,6 +659,10 @@ void main() {
           );
         },
       );
+      await tester.pumpAndSettle();
+      expect(cursors, [null]);
+      expect(find.text('补进来的第二条'), findsNothing);
+      await tester.tap(find.text('加载更多评论'));
       await tester.pumpAndSettle();
       expect(cursors, [null, '20']);
       expect(find.text('只有一条的第一页'), findsOneWidget);

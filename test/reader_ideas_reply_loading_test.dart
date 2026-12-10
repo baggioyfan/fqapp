@@ -84,6 +84,84 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'small initial batch waits for scrolling; explicit reply pages append and retry',
+    (tester) async {
+      var commentsLoads = 0;
+      final cursors = <String?>[];
+      var failNext = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReaderIdeasSheet(
+              ideas: _ideas(),
+              preset: ReaderThemePreset.light,
+              loadComments: (_, _) async {
+                commentsLoads++;
+                return BookCommentPage(
+                  comments: oneComment(replyCount: 3).comments,
+                  hasMore: true,
+                  nextOffset: 1,
+                );
+              },
+              pagedReplyLoader: (_, cursor) async {
+                cursors.add(cursor);
+                if (cursor != null && failNext) {
+                  failNext = false;
+                  throw StateError('temporary');
+                }
+                return cursor == null
+                    ? const CommentReplyPage(
+                        replies: [CommentReply(id: 'r1', text: 'batch one')],
+                        hasMore: true,
+                        cursor: 'opaque',
+                        totalCount: 3,
+                      )
+                    : const CommentReplyPage(
+                        replies: [
+                          CommentReply(id: 'r1', text: 'batch one'),
+                          CommentReply(id: 'r2', text: 'batch two'),
+                          CommentReply(id: 'r3', text: 'batch three'),
+                        ],
+                      );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(commentsLoads, 1);
+      await tester.tap(find.text('展开 3 条回复'));
+      await tester.pumpAndSettle();
+      expect(cursors, [null]);
+      expect(find.text('继续展开'), findsOneWidget);
+      await tester.tap(find.text('继续展开'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('batch one', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('回复加载失败，点击重试'));
+      await tester.pumpAndSettle();
+      expect(cursors, [null, 'opaque', 'opaque']);
+      expect(
+        find.textContaining('batch one', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('batch three', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('继续展开'), findsNothing);
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('展开 3 条回复'));
+      await tester.pumpAndSettle();
+      expect(cursors, hasLength(3));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('点击展开才加载全部回复，收起与重新展开不重复请求', (tester) async {
     var loads = 0;
     await pumpSheet(
@@ -125,6 +203,92 @@ void main() {
     expect(find.textContaining('第三条回复', findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'reply cursor survives empty middle page and scrolling offscreen',
+    (tester) async {
+      final cursors = <String?>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReaderIdeasSheet(
+              ideas: _ideas(),
+              preset: ReaderThemePreset.light,
+              loadComments: (_, _) async => BookCommentPage(
+                comments: [
+                  ...oneComment(replyCount: 2).comments,
+                  for (var i = 0; i < 50; i++)
+                    BookComment(id: 'other$i', text: '其他段评 $i'),
+                ],
+              ),
+              pagedReplyLoader: (_, cursor) async {
+                cursors.add(cursor);
+                return switch (cursor) {
+                  null => const CommentReplyPage(
+                    replies: [
+                      CommentReply(
+                        id: 'r1',
+                        text: 'cached first',
+                        replyToReplyId: 'r2',
+                        hasReplyTarget: true,
+                      ),
+                    ],
+                    cursor: 'A',
+                    hasMore: true,
+                  ),
+                  'A' => const CommentReplyPage(cursor: 'B', hasMore: true),
+                  _ => const CommentReplyPage(
+                    replies: [
+                      CommentReply(
+                        id: 'r2',
+                        text: 'after empty page',
+                        userName: '后加载的读者',
+                        replyToReplyId: 'r1',
+                        hasReplyTarget: true,
+                      ),
+                    ],
+                  ),
+                };
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('回复对象未知：cached first', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('继续展开'));
+      await tester.pumpAndSettle();
+      expect(cursors, [null, 'A']);
+      expect(find.text('回复加载失败，点击重试'), findsNothing);
+      final list = find.byKey(const Key('reader-ideas-comments'));
+      await tester.drag(list, const Offset(0, -3500));
+      await tester.pumpAndSettle();
+      await tester.drag(list, const Offset(0, 4500));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('cached first', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('继续展开'));
+      await tester.pumpAndSettle();
+      expect(cursors, [null, 'A', 'B']);
+      expect(
+        find.textContaining('after empty page', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('继续展开'), findsNothing);
+      expect(
+        find.textContaining('回复 @后加载的读者：cached first', findRichText: true),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('手动加载失败可重试', (tester) async {
     var loads = 0;

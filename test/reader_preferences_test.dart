@@ -12,6 +12,25 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('comment batch sizes default, persist, export and clamp', () async {
+    final defaults = await ReaderPreferences.load();
+    expect(defaults.paragraphCommentCount, 20);
+    expect(defaults.commentReplyBatchCount, 5);
+    final changed = defaults.copyWith(
+      paragraphCommentCount: 3,
+      commentReplyBatchCount: 2,
+    );
+    await changed.save();
+    final restored = await ReaderPreferences.load();
+    expect(restored.paragraphCommentCount, 3);
+    expect(restored.commentReplyBatchCount, 2);
+    final bounded = changed
+        .copyWith(paragraphCommentCount: -1, commentReplyBatchCount: 999)
+        .normalized();
+    expect(bounded.paragraphCommentCount, 1);
+    expect(bounded.commentReplyBatchCount, 50);
+  });
+
   test(
     'system status bar defaults on and preserves explicit choices',
     () async {

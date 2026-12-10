@@ -268,4 +268,65 @@ void main() {
     expect(query.containsKey('para_index'), isFalse);
     expect(query.containsKey('item_version'), isFalse);
   });
+
+  test(
+    'reply pages retain successful namespace and opaque cursor on empty tail',
+    () async {
+      final seen = <Map<String, String>>[];
+      final transport = MockClient((request) async {
+        final q = request.url.queryParameters;
+        seen.add(q);
+        return http.Response(
+          jsonEncode({
+            'code': 0,
+            'data': {
+              'reply_list': [
+                if (q['comment_source'] == '501' && q['cursor'] == null)
+                  {
+                    'reply_id': 'r1',
+                    'common': {
+                      'content': {'text': 'first'},
+                    },
+                  },
+              ],
+              'comment_list_info': {
+                'has_more': q['comment_source'] == '501' && q['cursor'] == null,
+                'cursor': 'next/+==',
+                'total': 2,
+              },
+            },
+          }),
+          200,
+        );
+      });
+      addTearDown(transport.close);
+      final api = ApiClient(
+        client: transport,
+        baseUrl: 'http://localhost:9000',
+      );
+      const comment = BookComment(id: 'c');
+      final first = await api.paragraphCommentReplies(
+        'b',
+        'ch',
+        comment,
+        count: 2,
+      );
+      expect(first.replies.single.id, 'r1');
+      expect(first.hasMore, isTrue);
+      seen.clear();
+      final tail = await api.paragraphCommentReplies(
+        'b',
+        'ch',
+        comment,
+        count: 2,
+        cursor: first.cursor,
+      );
+      expect(tail.hasMore, isFalse);
+      expect(seen, hasLength(1));
+      expect(seen.single['comment_source'], '501');
+      expect(seen.single['group_id'], 'b');
+      expect(seen.single['count'], '2');
+      expect(seen.single['cursor'], 'next/+==');
+    },
+  );
 }

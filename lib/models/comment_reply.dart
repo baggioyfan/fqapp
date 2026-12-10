@@ -16,27 +16,68 @@ class CommentReply {
     this.text = '',
     this.imageUrls = const [],
     this.userName = '',
+    this.userId = '',
     this.userAvatar = '',
     this.diggCount = 0,
     this.createdAt,
     this.replyToUserName = '',
+    this.replyToUserId = '',
+    this.replyToReplyId = '',
+    this.hasReplyTarget = false,
   });
 
   final String id;
   final String text;
   final List<String> imageUrls;
   final String userName;
+  final String userId;
   final String userAvatar;
   final int diggCount;
 
   /// Who this reply answers (官方 `reply_to_user_info`).
   ///
-  /// Rendered as 「回复 @昵称：」 in front of the body, with the theme's
-  /// mention colour. Empty for a first-level reply to the comment itself.
   final String replyToUserName;
+  final String replyToUserId;
+  final String replyToReplyId;
+
+  /// An explicit target can be present without a readable nickname.
+  final bool hasReplyTarget;
   final DateTime? createdAt;
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
+
+  String replyTargetLabel(
+    String commentAuthor, {
+    String commentAuthorId = '',
+    Iterable<CommentReply> loadedReplies = const [],
+  }) {
+    final target = replyToUserName.trim();
+    if (target.isNotEmpty) return '回复 @$target';
+    // The live API can omit the target nickname while retaining both IDs.
+    // Resolve against the full loaded thread so targets on another page work.
+    if (_validId(replyToReplyId)) {
+      for (final reply in loadedReplies) {
+        if (reply.id == replyToReplyId && reply.userName.trim().isNotEmpty) {
+          return '回复 @${reply.userName.trim()}';
+        }
+      }
+    }
+    if (_validId(replyToUserId)) {
+      if (replyToUserId == commentAuthorId && commentAuthor.trim().isNotEmpty) {
+        return '回复 @${commentAuthor.trim()}';
+      }
+      for (final reply in loadedReplies) {
+        if (reply.userId == replyToUserId && reply.userName.trim().isNotEmpty) {
+          return '回复 @${reply.userName.trim()}';
+        }
+      }
+    }
+    if (hasReplyTarget || _validId(replyToReplyId) || _validId(replyToUserId)) {
+      return '回复对象未知';
+    }
+    final author = commentAuthor.trim();
+    return author.isEmpty ? '回复本条评论' : '回复 @$author';
+  }
 
   /// Relative publish time, matching the review list.
   String relativeTime({DateTime? now}) {
@@ -51,7 +92,9 @@ class CommentReply {
     return '${seconds ~/ (86400 * 365)}年前';
   }
 
-  static CommentReply? fromRaw(dynamic raw) {
+  static CommentReply? fromRaw(dynamic entry) {
+    if (entry is! Map) return null;
+    final raw = entry['reply'] ?? entry;
     if (raw is! Map) return null;
     final common = raw['Common'] ?? raw['common'];
     if (common is! Map) return null;
@@ -67,17 +110,44 @@ class CommentReply {
     final baseMap = base is Map ? base : const {};
     final stat = raw['stat'];
     final statMap = stat is Map ? stat : const {};
+    final recipient =
+        raw['reply_to_user_info'] ??
+        common['reply_to_user_info'] ??
+        entry['reply_to_user_info'];
+    final targetReplyId = _string(
+      raw['reply_to_reply_id'] ??
+          common['reply_to_reply_id'] ??
+          entry['reply_to_reply_id'],
+    );
     return CommentReply(
       id: _string(raw['reply_id']),
       text: text,
       imageUrls: imageUrls,
       userName: _string(baseMap['user_name']),
-      userAvatar: _string(baseMap['user_avatar']),
+      userId: _string(
+        baseMap['user_id'] ?? (user is Map ? user['user_id'] : null),
+      ),
+      userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
       diggCount: _int(statMap['digg_count']),
       createdAt: _timestamp(common['create_timestamp']),
-      replyToUserName: _replyToNickname(raw['reply_to_user_info']),
+      replyToUserName: _replyToNickname(recipient),
+      replyToUserId: _replyToUserId(recipient),
+      replyToReplyId: targetReplyId,
+      hasReplyTarget:
+          (recipient is Map && recipient.isNotEmpty) ||
+          (targetReplyId.isNotEmpty && targetReplyId != '0'),
     );
   }
+}
+
+bool _validId(String id) => id.isNotEmpty && id != '0';
+
+String _replyToUserId(dynamic raw) {
+  if (raw is! Map) return '';
+  final user = raw['user_info'];
+  final userMap = user is Map ? user : raw;
+  final base = userMap['base_info'];
+  return _string(userMap['user_id'] ?? (base is Map ? base['user_id'] : null));
 }
 
 /// A page of replies plus whether more remain.
@@ -113,9 +183,7 @@ class CommentReplyPage {
     final raw = data['reply_list'] ?? data['data_list'];
     if (raw is List) {
       for (final entry in raw) {
-        final reply = CommentReply.fromRaw(
-          entry is Map ? entry['reply'] ?? entry : entry,
-        );
+        final reply = CommentReply.fromRaw(entry);
         if (reply != null) replies.add(reply);
       }
     }
@@ -140,7 +208,6 @@ int _int(dynamic value) {
   return 0;
 }
 
-/// Seconds upstream; milliseconds tolerated.
 /// Nickname inside 官方 `reply_to_user_info`.
 ///
 /// The official payload nests it as `user_info.base_info.nick_name`; the flat
@@ -149,16 +216,24 @@ int _int(dynamic value) {
 String _replyToNickname(dynamic raw) {
   if (raw is! Map) return '';
   final user = raw['user_info'];
-  final base = user is Map ? user['base_info'] : null;
+  final userMap = user is Map ? user : raw;
+  final base = userMap['base_info'];
   final baseMap = base is Map ? base : const {};
-  return _string(
-    baseMap['nick_name'] ??
-        baseMap['user_name'] ??
-        raw['nick_name'] ??
-        raw['user_name'],
-  );
+  for (final value in [
+    baseMap['nick_name'],
+    baseMap['user_name'],
+    userMap['nick_name'],
+    userMap['user_name'],
+    raw['nick_name'],
+    raw['user_name'],
+  ]) {
+    final name = _string(value);
+    if (name.isNotEmpty) return name;
+  }
+  return '';
 }
 
+/// Seconds upstream; milliseconds tolerated.
 DateTime? _timestamp(dynamic value) {
   final raw = value is int ? value : int.tryParse('$value');
   if (raw == null || raw <= 0) return null;

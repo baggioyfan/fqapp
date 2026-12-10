@@ -188,6 +188,8 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
             _ReplyList(
               key: ValueKey('detail_replies_${comment.id}'),
               page: loaded,
+              commentAuthor: comment.userName,
+              commentAuthorId: comment.userId,
             ),
         ],
       ),
@@ -269,8 +271,15 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
 /// Replies to one review, indented under it.
 class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
+  final String commentAuthor;
+  final String commentAuthorId;
 
-  const _ReplyList({super.key, required this.page});
+  const _ReplyList({
+    super.key,
+    required this.page,
+    required this.commentAuthor,
+    required this.commentAuthorId,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -296,7 +305,15 @@ class _ReplyList extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 6),
-          for (final reply in page.replies) _ReplyTile(reply: reply),
+          for (final reply in page.replies)
+            _ReplyTile(
+              reply: reply,
+              targetLabel: reply.replyTargetLabel(
+                commentAuthor,
+                commentAuthorId: commentAuthorId,
+                loadedReplies: page.replies,
+              ),
+            ),
           if (page.hasMore)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -313,8 +330,9 @@ class _ReplyList extends StatelessWidget {
 
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
+  final String targetLabel;
 
-  const _ReplyTile({required this.reply});
+  const _ReplyTile({required this.reply, required this.targetLabel});
 
   @override
   Widget build(BuildContext context) {
@@ -383,6 +401,10 @@ class _ReplyTile extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 3),
+                Text(
+                  targetLabel,
+                  style: TextStyle(color: palette.muted, fontSize: 11.5),
+                ),
                 if (reply.text.isNotEmpty)
                   CopyableText(
                     reply.text,

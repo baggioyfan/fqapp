@@ -70,6 +70,111 @@ void main() {
       expect(page.replies.single.text, '小写');
     });
 
+    test(
+      'reads recipient metadata from the reply entry and its common data',
+      () {
+        final page = CommentReplyPage.fromPayload({
+          'data': {
+            'reply_list': [
+              {
+                'reply_to_user_info': {
+                  'base_info': {'user_name': '外层目标'},
+                },
+                'reply': {
+                  'reply_id': 'wrapped',
+                  'Common': {
+                    'content': {'text': '第一条'},
+                  },
+                },
+              },
+              {
+                'reply_id': 'common',
+                'Common': {
+                  'content': {'text': '第二条'},
+                  'reply_to_user_info': {
+                    'user_info': {
+                      'base_info': {'nick_name': '', 'user_name': '同层目标'},
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
+        expect(page.replies.map((reply) => reply.replyToUserName), [
+          '外层目标',
+          '同层目标',
+        ]);
+      },
+    );
+
+    test('only direct replies fall back to the comment author', () {
+      final direct = CommentReplyPage.fromPayload(_payload()).replies.first;
+      expect(direct.replyTargetLabel('楼主'), '回复 @楼主');
+      expect(direct.replyTargetLabel(''), '回复本条评论');
+
+      final unresolved = CommentReply.fromRaw({
+        'reply_id': 'nested',
+        'reply_to_reply_id': 'another-reply',
+        'Common': {
+          'content': {'text': '回复'},
+        },
+      });
+      expect(unresolved?.replyTargetLabel('楼主'), '回复对象未知');
+    });
+
+    test('resolves ID-only recipients from loaded replies and the parent', () {
+      // Live response shape: target base_info is empty, IDs are retained.
+      final target = CommentReply.fromRaw({
+        'reply_id': 'r1',
+        'Common': {
+          'content': {'text': '第一条'},
+          'user_info': {
+            'base_info': {'user_name': '第一位读者', 'user_id': 'u1'},
+          },
+        },
+      })!;
+      final nested = CommentReply.fromRaw({
+        'reply_id': 'r2',
+        'reply_to_reply_id': 'r1',
+        'reply_to_user_info': {'base_info': {}, 'user_id': 'u1'},
+        'Common': {
+          'content': {'text': '第二条'},
+        },
+      })!;
+      expect(target.userId, 'u1');
+      expect(nested.replyToReplyId, 'r1');
+      expect(nested.replyToUserId, 'u1');
+      expect(nested.replyTargetLabel('楼主'), '回复对象未知');
+      expect(
+        nested.replyTargetLabel('楼主', loadedReplies: [target, nested]),
+        '回复 @第一位读者',
+      );
+      expect(
+        nested.replyTargetLabel('第一位读者', commentAuthorId: 'u1'),
+        '回复 @第一位读者',
+      );
+      expect(
+        const CommentReply(
+          replyToUserId: 'u1',
+        ).replyTargetLabel('楼主', loadedReplies: [target]),
+        '回复 @第一位读者',
+      );
+      expect(
+        const CommentReply(
+          replyToUserName: '接口昵称',
+          replyToReplyId: 'r1',
+        ).replyTargetLabel('楼主', loadedReplies: [target]),
+        '回复 @接口昵称',
+      );
+      expect(
+        const CommentReply(
+          replyToUserId: 'missing',
+        ).replyTargetLabel('楼主', loadedReplies: [target]),
+        '回复对象未知',
+      );
+    });
+
     test('reads the total and the more flag', () {
       final page = CommentReplyPage.fromPayload(
         _payload(hasMore: true, total: 5),
