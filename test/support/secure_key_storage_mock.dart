@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Installs an in-memory handler for the `flutter_secure_storage` method
@@ -12,6 +13,10 @@ import 'package:flutter_test/flutter_test.dart';
 /// handler 只需换通道名即可复用。
 Map<String, String> mockSecureKeyStorage([Map<String, String>? initial]) {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // 之前的用例一旦调过 FlutterSecureStorage.setMockInitialValues，平台实例
+  // 就被整体换成 Test 平台、绕过方法通道 —— 这里强制复位，保证下面装在
+  // 通道上的 handler 是唯一事实来源（故障注入与记账全靠它）。
+  FlutterSecureStoragePlatform.instance = MethodChannelFlutterSecureStorage();
   final values = <String, String>{...?initial};
   const channel = MethodChannel(
     'plugins.it_nomads.com/flutter_secure_storage',

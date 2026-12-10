@@ -97,6 +97,9 @@ dev_dependencies:
     sdk: flutter
   flutter_test:
     sdk: flutter
+  # test/support/secure_key_storage_mock.dart 要把平台实例复位成方法通道实现
+  # （FlutterSecureStorage.setMockInitialValues 会全局替换它，绕过通道 mock）。
+  flutter_secure_storage_platform_interface: ^1.1.2
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

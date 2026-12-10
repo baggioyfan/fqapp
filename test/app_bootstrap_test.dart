@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -166,7 +165,6 @@ void main() {
         ).readAsBytesSync();
       });
       provider.resetForTest();
-      FlutterSecureStorage.setMockInitialValues({});
       var broken = true;
       final deleted = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
