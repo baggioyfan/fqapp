@@ -60,10 +60,11 @@ void main() {
 
   void nativeTest(
     String name,
-    Future<void> Function(WidgetTester, NativePlayer) body,
-  ) {
+    Future<void> Function(WidgetTester, NativePlayer) body, {
+    bool audioOnly = false,
+  }) {
     testWidgets(name, (tester) async {
-      final player = NativePlayer();
+      final player = NativePlayer(audioOnly: audioOnly);
       try {
         await body(tester, player);
       } finally {
@@ -405,6 +406,69 @@ void main() {
       },
     );
   }
+  nativeTest('audio logs preserve native causes and frames while hiding media URLs', (
+    tester,
+    player,
+  ) async {
+    AppLog.instance.clear();
+    AudioPreferences.instance.rateEngine.value = AudioRateEngine.wsola;
+    await _createPlayer(tester, player);
+    // The failure belongs to the engine chosen when this player was created.
+    AudioPreferences.instance.rateEngine.value = AudioRateEngine.builtIn;
+    await _sendEvent({'playerId': 71, 'type': 'position', 'value': 606148});
+    await _sendEvent({'playerId': 71, 'type': 'duration', 'value': 607608});
+    await _sendEvent({
+      'playerId': 71,
+      'type': 'error',
+      'value': {
+        'message': 'Playback failed',
+        'errorCode': 1004,
+        'httpStatusCode': 206,
+        'exceptionChain': [
+          {
+            'type': 'androidx.media3.exoplayer.ExoPlaybackException',
+            'message': 'Unexpected runtime error',
+            'stackTrace':
+                'at androidx.media3.exoplayer.ExoPlayerImplInternal.handleMessage(ExoPlayerImplInternal.java:600)',
+          },
+          {
+            'type': 'java.lang.IllegalStateException',
+            'message':
+                'SpeechTempo nativeProcess failed https://cdn.invalid/audio?sign=secret',
+            'stackTrace':
+                'at com.fqapp.fqapp.SpeechTempoProcessor.drain(SpeechTempoProcessor.kt:180)',
+          },
+        ],
+      },
+    });
+    await tester.pump();
+    final log = AppLog.instance.entries
+        .singleWhere(
+          (entry) =>
+              entry.tag == 'audio' &&
+              entry.message.contains('event=native_failed'),
+        )
+        .message;
+    expect(log, contains('native=1004 http=206 rate_engine=wsola'));
+    expect(log, contains('position_ms=606148 duration_ms=607608'));
+    expect(
+      log,
+      contains(
+        'java.lang.IllegalStateException: SpeechTempo nativeProcess failed',
+      ),
+    );
+    expect(log, contains('Caused by:'));
+    expect(
+      log,
+      contains('SpeechTempoProcessor.drain(SpeechTempoProcessor.kt:180)'),
+    );
+    expect(log, isNot(contains('cdn.invalid')));
+    expect(log, isNot(contains('sign=secret')));
+    expect(
+      (player.lastError! as NativePlaybackException).message,
+      'Playback failed',
+    );
+  }, audioOnly: true);
   nativeTest(
     'textureChanged updates the texture id for soft-decoder fallback',
     (tester, player) async {

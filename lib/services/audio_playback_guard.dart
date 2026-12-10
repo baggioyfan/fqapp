@@ -219,7 +219,13 @@ void _onChapterFinished(
     return;
   }
   if (shouldAdvance && c._index + 1 < c._chapters.length) {
-    unawaited(c._switchChapter(c._index + 1, expectedGeneration: generation));
+    unawaited(
+      c._switchChapter(
+        c._index + 1,
+        expectedGeneration: generation,
+        automatic: true,
+      ),
+    );
     return;
   }
   unawaited(c._pause(player, generation));

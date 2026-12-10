@@ -248,7 +248,7 @@ void main() {
     await _flush(tester);
     expect(find.text('播放出错，请稍后重试'), findsOneWidget);
     expect(ListeningSession.instance.playing, isFalse);
-    expect(requests, ['1', '2']);
+    expect(requests, ['1', '2', '2']);
   });
 
   for (final choice in ['听完本章', '15 分钟后']) {

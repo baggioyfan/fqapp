@@ -14,6 +14,7 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
@@ -70,6 +71,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
     ListeningSession.instance.clear();
+    AppLog.instance.clear();
     _sourceRequests.clear();
     _sourceResponse = (_) async => http.Response('{}', 404);
   });
@@ -192,6 +194,121 @@ void main() {
       ),
       [('1', '96'), ('1', '64'), ('2', '96')],
     );
+  });
+
+  testWidgets('automatic next refreshes a failed prefetched player once', (
+    tester,
+  ) async {
+    final players = <ControlledNativePlayer>[];
+    var created = 0;
+    _sourceResponse = (request) async => _json(
+      _playinfoPayload(
+        request.url.pathSegments.last,
+        url:
+            'https://cdn.example/${request.url.pathSegments.last}-${_sourceRequests.length}.m4a',
+      ),
+      200,
+    );
+    await _mount(
+      tester,
+      players: players,
+      initialRate: 1.6,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+      playerFactory: () => created++ == 1
+          ? _FailingPlayPlayer()
+          : (ControlledNativePlayer()
+              ..totalDuration = const Duration(minutes: 16, seconds: 34)),
+    );
+    await _pumpUntil(tester, () => players.first.isPlaying);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _flush(tester);
+    expect(_sourceRequests, hasLength(1), reason: '长章节开头不提前预取，以免切章前已过期');
+    players.first.emitPosition(const Duration(minutes: 13, seconds: 30));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    players.first.emitCompleted();
+    await _pumpUntil(
+      tester,
+      () => players.length == 3 && players.last.isPlaying,
+    );
+
+    expect(find.text('播放出错，请稍后重试'), findsNothing);
+    expect(ListeningSession.instance.chapterId, '2');
+    expect(ListeningSession.instance.playing, isTrue);
+    expect(players[0].disposed, isTrue);
+    expect(players[1].disposed, isTrue);
+    expect(players[1].calls, contains('create:https://cdn.example/2-2.m4a'));
+    expect(players[2].calls, contains('create:https://cdn.example/2-3.m4a'));
+    expect(_sourceRequests.map((url) => url.pathSegments.last), [
+      '1',
+      '2',
+      '2',
+    ], reason: '切章失败后丢弃预取地址并刷新一次');
+    final logs = AppLog.instance.entries
+        .where((entry) => entry.tag == 'audio')
+        .map((entry) => entry.message);
+    expect(logs.where((line) => line.contains('event=failed')), isEmpty);
+    final recovery = logs.singleWhere(
+      (line) => line.contains('event=autonext_retry'),
+    );
+    expect(recovery, contains('error_type=NativePlaybackException'));
+    expect(recovery, contains('native=2004'));
+    expect(recovery, contains('http_status=403'));
+  });
+
+  testWidgets('automatic next reports one error after its refresh also fails', (
+    tester,
+  ) async {
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async =>
+        _json(_playinfoPayload(request.url.pathSegments.last), 200);
+    await _mount(
+      tester,
+      players: players,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+      playerFactory: () => players.isEmpty
+          ? ControlledNativePlayer()
+          : _FailingPlayPlayer(throwOnPlay: players.length == 2),
+    );
+    await _pumpUntil(tester, () => players.first.isPlaying);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    players.first.emitCompleted();
+    await _pumpUntil(tester, () => tester.any(find.text('播放出错，请稍后重试')));
+    await tester.pump(const Duration(seconds: 3));
+    await _flush(tester);
+
+    expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+    expect(players, hasLength(3));
+    expect(players.every((player) => player.disposed), isTrue);
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(_sourceRequests.map((url) => url.pathSegments.last), [
+      '1',
+      '2',
+      '2',
+    ]);
+    final logs = AppLog.instance.entries
+        .where((entry) => entry.tag == 'audio')
+        .map((entry) => entry.message);
+    expect(
+      logs.where((line) => line.contains('event=autonext_retry')),
+      hasLength(1),
+    );
+    final failure = logs.singleWhere((line) => line.contains('event=failed'));
+    expect(failure, contains('error_type=NativePlaybackException'));
+    expect(failure, contains('native=2004'));
+    expect(failure, contains('http_status=403'));
   });
 
   testWidgets('the next chapter buffers and falls back before auto-advance', (
@@ -651,14 +768,17 @@ Map<String, dynamic> _playinfoPayload(
 Widget _app(
   List<ControlledNativePlayer> players, {
   List<Chapter>? chapters,
+  double? initialRate,
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
+  ControlledNativePlayer Function()? playerFactory,
 }) => MaterialApp(
   home: AudioPage(
     bookId: 'book',
+    initialRate: initialRate,
     initialToneId: initialToneId,
     title: '测试听书',
     chapters: chapters ?? [Chapter(itemId: '1', title: '第1章', volumeName: '')],
@@ -670,7 +790,7 @@ Widget _app(
     excerptLoader: (_) async => null,
     directoryLoader: (_) async => const [],
     playerFactory: () {
-      final player = ControlledNativePlayer();
+      final player = playerFactory?.call() ?? ControlledNativePlayer();
       players.add(player);
       return player;
     },
@@ -681,11 +801,13 @@ Future<void> _mount(
   WidgetTester tester, {
   List<ControlledNativePlayer>? players,
   List<Chapter>? chapters,
+  double? initialRate,
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
+  ControlledNativePlayer Function()? playerFactory,
 }) async {
   await tester.binding.setSurfaceSize(const Size(430, 932));
   addTearDown(() async {
@@ -697,11 +819,13 @@ Future<void> _mount(
     _app(
       players ?? [],
       chapters: chapters,
+      initialRate: initialRate,
       initialToneId: initialToneId,
       extras: extras,
       extrasLoader: extrasLoader,
       subtitleLoader: subtitleLoader,
       timePointLoader: timePointLoader,
+      playerFactory: playerFactory,
     ),
   );
   await _flush(tester);
@@ -726,4 +850,27 @@ Future<void> _pumpUntil(
     await tester.pump(Duration(milliseconds: settleMs));
   }
   expect(done(), isTrue);
+}
+
+class _FailingPlayPlayer extends ControlledNativePlayer {
+  _FailingPlayPlayer({this.throwOnPlay = false});
+
+  final bool throwOnPlay;
+  static const _error = NativePlaybackException(
+    'Playback failed',
+    errorCode: 2004,
+    httpStatusCode: 403,
+  );
+
+  @override
+  Future<void> play() async {
+    if (throwOnPlay) throw _error;
+    await super.play();
+    // Native prepare can acknowledge playing before reporting a CDN error.
+    Timer(const Duration(milliseconds: 10), () {
+      if (disposed) return;
+      errors.add(_error);
+      errors.add(_error);
+    });
+  }
 }

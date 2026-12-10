@@ -936,7 +936,7 @@ class NativePlayerPlugin internal constructor(
             configure(player)
             player.prepare()
             sendEvent(playerId, "created", output.textureId)
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             players.remove(playerId)
             if (output != null) {
                 try {
@@ -967,7 +967,14 @@ class NativePlayerPlugin internal constructor(
                 }
             }
             diagnosticUrl?.let(cryptoStream::clearHttpStatus)
-            sendEvent(playerId, "error", mapOf("message" to "Player creation failed"))
+            sendEvent(
+                playerId,
+                "error",
+                mapOf(
+                    "message" to "Player creation failed",
+                    "exceptionChain" to nativePlaybackExceptionChain(error),
+                ),
+            )
         }
     }
 
@@ -1078,7 +1085,8 @@ class NativePlayerPlugin internal constructor(
                             httpError?.responseCode
                                 ?: diagnosticUrl?.let(cryptoStream::lastHttpStatus)
                             ),
-                        "decoder" to decoderDiagnostics(error)
+                        "decoder" to decoderDiagnostics(error),
+                        "exceptionChain" to nativePlaybackExceptionChain(error),
                     )
                 )
             }

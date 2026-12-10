@@ -35,6 +35,7 @@ internal class SpeechTempoProcessor(
      * 退化为「不做重采样」，只按输入采样率跑 WSOLA。
      */
     private val targetSampleRate: Int = 0,
+    private val native: SpeechTempoNative = SpeechTempo,
 ) : BaseAudioProcessor() {
 
     /** 真实采样率要到 configure 才知道（WSOLA 的窗口由它决定）。 */
@@ -69,7 +70,7 @@ internal class SpeechTempoProcessor(
     private val frameBytes: Int get() = 2 * channelCount
 
     private fun openHandle() {
-        handle = SpeechTempo.createChain(
+        handle = native.createChain(
             sampleRateHz,
             channelCount,
             speed.toDouble(),
@@ -88,7 +89,7 @@ internal class SpeechTempoProcessor(
         Log.i(
             TAG,
             "atempo chain ready sr=$sampleRateHz->$resolvedTargetRate " +
-                "ch=$channelCount speed=$speed window=${SpeechTempo.window(handle)} " +
+                "ch=$channelCount speed=$speed window=${native.window(handle)} " +
                 "resample=${sampleRateHz != resolvedTargetRate}",
         )
     }
@@ -97,7 +98,7 @@ internal class SpeechTempoProcessor(
         if (value == speed) return
         speed = value
         if (handle != 0) {
-            val rc = SpeechTempo.setTempo(handle, value.toDouble())
+            val rc = native.setTempo(handle, value.toDouble())
             if (rc != 0) Log.w(TAG, "setTempo($value) rejected rc=$rc")
         }
     }
@@ -116,7 +117,7 @@ internal class SpeechTempoProcessor(
             sampleRateHz = inputAudioFormat.sampleRate
             channelCount = inputAudioFormat.channelCount
             if (handle != 0) {
-                SpeechTempo.destroy(handle)
+                native.destroy(handle)
                 handle = 0
             }
         }
@@ -139,6 +140,8 @@ internal class SpeechTempoProcessor(
     override fun queueInput(inputBuffer: ByteBuffer) {
         inputBuffer.order(ByteOrder.nativeOrder())
 
+        // Media3 polls with empty input after EOS while downstream drains the tail.
+        if (inputEnded && !inputBuffer.hasRemaining()) return
         check(!inputEnded) { "SpeechTempo received input after EOS" }
         // 把新输入接到 pendingInput 后面。
         val merged = ByteBuffer.allocate(
@@ -176,7 +179,7 @@ internal class SpeechTempoProcessor(
             val src = ByteArray(aligned)
             pendingInput.duplicate().get(src)
             val dst = ByteArray(OUTPUT_CAPACITY)
-            val packed = SpeechTempo.process(handle, src, dst)
+            val packed = native.process(handle, src, dst)
             check(packed != -1) { "SpeechTempo nativeProcess failed" }
             val produced = packed ushr 16
             val consumed = packed and 0xFFFF
@@ -194,12 +197,14 @@ internal class SpeechTempoProcessor(
     }
 
     override fun onQueueEndOfStream() {
+        // An ended upstream processor can send EOS again on every pipeline poll.
+        if (inputEnded) return
         if (handle != 0) {
             drain()
             check(!pendingInput.hasRemaining()) { "SpeechTempo ended with an incomplete PCM frame" }
             val dst = ByteArray(OUTPUT_CAPACITY)
             while (true) {
-                val flushed = SpeechTempo.flush(handle, dst)
+                val flushed = native.flush(handle, dst)
                 check(flushed >= 0 && flushed <= dst.size && flushed % frameBytes == 0) {
                     "SpeechTempo nativeFlush failed"
                 }
@@ -223,7 +228,7 @@ internal class SpeechTempoProcessor(
         pendingOutput = AudioProcessor.EMPTY_BUFFER
         inputEnded = false
         if (handle != 0) {
-            SpeechTempo.destroy(handle)
+            native.destroy(handle)
             handle = 0
         }
     }
@@ -234,11 +239,20 @@ internal class SpeechTempoProcessor(
         inputEnded = false
         // flush 会发生在中途（seek / 换曲）：重建算法状态，保留倍速。
         if (handle != 0) {
-            SpeechTempo.destroy(handle)
+            native.destroy(handle)
             handle = 0
         }
         if (sampleRateHz > 0 && channelCount > 0) openHandle()
     }
+}
+
+internal interface SpeechTempoNative {
+    fun createChain(sampleRate: Int, channels: Int, tempo: Double, targetRate: Int): Int
+    fun destroy(handle: Int)
+    fun setTempo(handle: Int, tempo: Double): Int
+    fun window(handle: Int): Int
+    fun process(handle: Int, src: ByteArray, dst: ByteArray): Int
+    fun flush(handle: Int, dst: ByteArray): Int
 }
 
 /**
@@ -251,7 +265,7 @@ internal class SpeechTempoProcessor(
  *
  * 真正需要 native 的时机是 AudioProcessor 的 configure，那时引擎已就绪。
  */
-internal object SpeechTempo {
+internal object SpeechTempo : SpeechTempoNative {
     @Volatile
     private var loaded = false
 
@@ -264,7 +278,7 @@ internal object SpeechTempo {
         }
     }
 
-    fun createChain(
+    override fun createChain(
         sampleRate: Int,
         channels: Int,
         tempo: Double,
@@ -274,27 +288,27 @@ internal object SpeechTempo {
         return nativeCreateChain(sampleRate, channels, tempo, targetRate)
     }
 
-    fun destroy(handle: Int) {
+    override fun destroy(handle: Int) {
         ensureLoaded()
         nativeDestroy(handle)
     }
 
-    fun setTempo(handle: Int, tempo: Double): Int {
+    override fun setTempo(handle: Int, tempo: Double): Int {
         ensureLoaded()
         return nativeSetTempo(handle, tempo)
     }
 
-    fun window(handle: Int): Int {
+    override fun window(handle: Int): Int {
         ensureLoaded()
         return nativeWindow(handle)
     }
 
-    fun process(handle: Int, src: ByteArray, dst: ByteArray): Int {
+    override fun process(handle: Int, src: ByteArray, dst: ByteArray): Int {
         ensureLoaded()
         return nativeProcess(handle, src, dst)
     }
 
-    fun flush(handle: Int, dst: ByteArray): Int {
+    override fun flush(handle: Int, dst: ByteArray): Int {
         ensureLoaded()
         return nativeFlush(handle, dst)
     }

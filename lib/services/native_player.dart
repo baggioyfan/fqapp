@@ -13,8 +13,28 @@ import 'audio_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
 import 'player_preferences.dart';
 
-// Codec metadata only: never log the whole platform payload or exception text.
+// Codec metadata only; exception chains are logged separately with URL redaction.
 final _decoderToken = RegExp(r'^[A-Za-z0-9_.+/-]{1,160}$');
+final _nativeDiagnosticUrl = RegExp(
+  r'''\b(?:https?|file)://[^\s"'<>]+''',
+  caseSensitive: false,
+);
+
+String _nativeExceptionDetails(Object? value) {
+  if (value is! List) return '';
+  String text(Object? raw, int limit) {
+    if (raw is! String) return '';
+    final safe = raw.replaceAll(_nativeDiagnosticUrl, '<redacted-url>');
+    return safe.length <= limit ? safe : safe.substring(0, limit);
+  }
+
+  return [
+    for (final cause in value.take(8))
+      if (cause is Map)
+        '${text(cause['type'], 200)}: ${text(cause['message'], 2048)}\n'
+            '${text(cause['stackTrace'], 16384)}',
+  ].join('\nCaused by: ');
+}
 
 Map<String, Object> _safeDecoderDiagnostics(Object? value) {
   if (value is! Map) return const {};
@@ -429,6 +449,7 @@ class NativePlayer {
   /// 仍用 Media3 内建的 Sonic，否则视频倍速会跟着变（音频处理与视频渲染
   /// 必须同步走同一套计时）。见 issue #129。
   final bool audioOnly;
+  AudioRateEngine? _audioRateEngine;
 
   int? get textureId => _textureId;
   int? get playerId => _playerId;
@@ -528,6 +549,7 @@ class NativePlayer {
     String? decoderOverride,
   ) async {
     _ensureGlobalListener();
+    _audioRateEngine = audioOnly ? AudioRateEngineCache.current : null;
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
     _createdCompleter.future.ignore();
@@ -547,7 +569,7 @@ class NativePlayer {
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
             if (audioOnly) ...{
               'audioOnly': true,
-              'audioRateEngine': AudioRateEngineCache.current.name,
+              'audioRateEngine': _audioRateEngine!.name,
             },
           })
           .then((result) async {
@@ -1115,6 +1137,19 @@ class NativePlayer {
         }
         final error = NativePlaybackException.fromEvent(event['value']);
         final value = event['value'];
+        final exceptionDetails = _nativeExceptionDetails(
+          value is Map ? value['exceptionChain'] : null,
+        );
+        if (exceptionDetails.isNotEmpty) {
+          AppLog.w(
+            audioOnly ? 'audio' : 'player-decoder',
+            'event=native_failed player_id=$_playerId '
+            'native=${error.errorCode} http=${error.httpStatusCode} '
+            'rate_engine=${_audioRateEngine?.name ?? 'builtIn'} '
+            'position_ms=${_position.inMilliseconds} duration_ms=${_duration.inMilliseconds}\n'
+            '$exceptionDetails',
+          );
+        }
         AppLog.d(
           'player-decoder',
           jsonEncode({
