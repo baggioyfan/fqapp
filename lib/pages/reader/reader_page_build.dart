@@ -419,6 +419,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                       Expanded(
                         child: ReaderPlayerPillHost(
                           bookId: widget.bookId,
+                          deferPlayerResize: () =>
+                              (_pagedKey.currentState?.isTurning ?? false) ||
+                              _chapterTurnRequest != null,
                           preset: preset,
                           animate: !einkModeNotifier.value,
                           controlsVisible: _controlsVisible,

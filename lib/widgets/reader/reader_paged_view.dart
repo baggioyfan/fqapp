@@ -307,6 +307,16 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   /// Exposed so the host can verify a follow jump landed where it asked.
   int? get currentPage => _attachedPage?.round();
 
+  /// True while a tap/drag/curl/boundary turn is still committing. The host
+  /// must not replace the layout under an in-flight PageView animation.
+  bool get isTurning =>
+      _turning ||
+      _boundaryPending ||
+      _pageDrag != null ||
+      (_attachedPosition?.isScrollingNotifier.value ?? false) ||
+      _chapterTurnAnimation.isAnimating ||
+      _curlAnimation.isAnimating;
+
   PageController _newController() =>
       PageController(initialPage: widget.pageIndex, keepPage: false);
 

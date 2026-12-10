@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -10,8 +11,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/reader_device.dart';
+import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/fakes.dart';
@@ -27,6 +30,280 @@ void main() {
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
+  });
+
+  for (final custom in [false, true]) {
+    testWidgets(
+      '662 ${custom ? 'custom' : 'legacy'} hidden footer fills small screen and preserves the reading anchor',
+      (tester) async {
+        final oldShadows = debugDisableShadows;
+        addTearDown(() => debugDisableShadows = oldShadows);
+        addTearDown(ListeningSession.instance.clear);
+        ListeningSession.instance.clear();
+        await _size(tester, const Size(360, 640));
+        await _loadPreviewFont(tester);
+        setSingleChapterPrefs({
+          'reader_page_mode': 'paged',
+          'reader_info_mode': 'hidden',
+          'reader_vertical_padding': 0.0,
+          'reader_font_size': 24.0,
+          'reader_listening_follow': false,
+          'reader_theme_preset': 'eink',
+          if (custom)
+            'reader_style_v1': jsonEncode({
+              '_unitsV1': true,
+              'tipsConfigured': true,
+              'headerMode': 2,
+              'footerMode': 1,
+            }),
+        });
+        final store = MemoryReaderStore();
+        await pumpReaderWidget(tester, _app(_reader(store: store)));
+        await pumpReaderAndSettle(tester);
+        final kind = custom ? 'custom' : 'legacy';
+        ReaderPagedView pager() =>
+            tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
+        await _captureFooter(tester, '$kind-idle', pager());
+        expect(tester.getRect(_surface).height, 640);
+        expect(pager().layout.spec.pageHeight, 640);
+        expect(pager().layout.spec.paddingBottom, 0);
+
+        final idleViewport = tester.getRect(_surface);
+        await tester.tapAt(Offset(330, idleViewport.center.dy));
+        await pumpReaderAndSettle(tester);
+        await tester.pump(const Duration(milliseconds: 600));
+        await pumpReaderAndSettle(tester);
+        final anchor = store.entry!['textOffset'];
+        final cue =
+            pager().layout.pages[pager().pageIndex].fragments.first.text;
+        void publish(bool playing) => ListeningSession.instance.update(
+          bookId: 'interface-test',
+          chapterId: 'chapter-1',
+          chapterTitle: '第一章 山间来信',
+          position: Duration.zero,
+          duration: const Duration(minutes: 1),
+          playing: playing,
+          cue: cue,
+        );
+        void expectAnchor() {
+          expect(store.entry!['textOffset'], anchor);
+          expect(pager().layout.pages[pager().pageIndex].start, anchor);
+          expect(tester.getRect(_surface).top, idleViewport.top);
+        }
+
+        publish(true);
+        await pumpReaderAndSettle(tester);
+        final playingViewport = tester.getRect(_surface);
+        void expectPlayback() {
+          expectAnchor();
+          expect(tester.getRect(_surface), playingViewport);
+          final pill = tester.getRect(
+            find.byKey(const ValueKey('reader_player_pill')),
+          );
+          expect(pill.top, greaterThanOrEqualTo(playingViewport.bottom));
+          expect(pill.bottom, lessThanOrEqualTo(640));
+        }
+
+        expectPlayback();
+        await _captureFooter(tester, '$kind-playing', pager());
+        final activeLayout = pager().layout;
+        await tester.pump(const Duration(seconds: 5));
+        await pumpReaderAndSettle(tester);
+        expectPlayback();
+        expect(pager().layout, same(activeLayout));
+        publish(false);
+        await pumpReaderAndSettle(tester);
+        expectPlayback();
+        await tester.tapAt(playingViewport.center);
+        // Listening installs a double-tap recognizer; a single menu tap is
+        // dispatched only after its double-tap deadline.
+        await tester.pump(const Duration(milliseconds: 350));
+        await pumpReaderAndSettle(tester);
+        expect(tester.getRect(_surface), playingViewport);
+        expect(pager().layout, same(activeLayout));
+        expect(find.byKey(const ValueKey('reader_player_pill')), findsNothing);
+        await tester.tapAt(playingViewport.center);
+        await tester.pump(const Duration(milliseconds: 350));
+        await pumpReaderAndSettle(tester);
+        expectPlayback();
+        ListeningSession.instance.clear();
+        await pumpReaderAndSettle(tester);
+        expect(tester.getRect(_surface), idleViewport);
+        expectAnchor();
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final chapterMode in ['replace', 'joined']) {
+    testWidgets(
+      '662 $chapterMode scrolling keeps its pixel anchor across playback',
+      (tester) async {
+        ListeningSession.instance.clear();
+        addTearDown(ListeningSession.instance.clear);
+        await _size(tester, const Size(360, 640));
+        setSingleChapterPrefs({
+          'reader_page_mode': 'scroll',
+          'reader_scroll_chapter_mode': chapterMode,
+          'reader_info_mode': 'hidden',
+          'reader_vertical_padding': 0.0,
+          'reader_listening_follow': false,
+        });
+        await pumpReaderWidget(tester, _app(_reader()));
+        await pumpReaderAndSettle(tester);
+        final controller = tester
+            .widget<Scrollable>(
+              find
+                  .descendant(of: _surface, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .controller!;
+        controller.jumpTo(510.3);
+        await tester.pump(const Duration(milliseconds: 600));
+        await pumpReaderAndSettle(tester);
+        final offset = controller.offset;
+        ListeningSession.instance.update(
+          bookId: 'interface-test',
+          chapterId: 'chapter-1',
+          chapterTitle: '第一章 山间来信',
+          position: Duration.zero,
+          duration: const Duration(minutes: 1),
+          playing: true,
+        );
+        await pumpReaderAndSettle(tester);
+        expect(controller.offset, closeTo(offset, .01));
+        ListeningSession.instance.markCompleted();
+        await pumpReaderAndSettle(tester);
+        expect(controller.offset, closeTo(offset, .01));
+        ListeningSession.instance.clear();
+        await pumpReaderAndSettle(tester);
+        expect(controller.offset, closeTo(offset, .01));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final turnStyle in ['slide', 'curl']) {
+    testWidgets('662 $turnStyle completion waits for the page turn', (
+      tester,
+    ) async {
+      ListeningSession.instance.clear();
+      addTearDown(ListeningSession.instance.clear);
+      await _size(tester, const Size(360, 640));
+      setSingleChapterPrefs({
+        'reader_page_mode': 'paged',
+        'reader_page_turn_style': turnStyle,
+        'reader_info_mode': 'hidden',
+        'reader_vertical_padding': 0.0,
+        'reader_listening_follow': false,
+        'reader_style_v1': jsonEncode({
+          '_unitsV1': true,
+          'tipsConfigured': false,
+        }),
+      });
+      await pumpReaderWidget(tester, _app(_reader()));
+      await pumpReaderAndSettle(tester);
+      ListeningSession.instance.update(
+        bookId: 'interface-test',
+        chapterId: 'chapter-1',
+        chapterTitle: '第一章 山间来信',
+        position: Duration.zero,
+        duration: const Duration(minutes: 1),
+        playing: true,
+      );
+      await pumpReaderAndSettle(tester);
+      final pagerFinder = find.byType(ReaderPagedView);
+      final state = tester.state<ReaderPagedViewState>(pagerFinder);
+      final before = tester.widget<ReaderPagedView>(pagerFinder).layout;
+      final target = before.pages[1].start;
+      unawaited(state.turnPage(1));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.isTurning, isTrue);
+      ListeningSession.instance.markCompleted();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<ReaderPagedView>(pagerFinder).layout, same(before));
+      await pumpReaderAndSettle(tester);
+      final after = tester.widget<ReaderPagedView>(pagerFinder);
+      expect(state.isTurning, isFalse);
+      expect(after.layout.spec.pageHeight, 640);
+      expect(after.layout.pages[after.pageIndex].start, target);
+      final nextTarget = after.layout.pages[after.pageIndex + 1].start;
+      unawaited(state.turnPage(1));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.isTurning, isTrue);
+      ListeningSession.instance.update(
+        bookId: 'interface-test',
+        chapterId: 'chapter-1',
+        chapterTitle: '第一章 山间来信',
+        position: Duration.zero,
+        duration: const Duration(minutes: 1),
+        playing: true,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester.widget<ReaderPagedView>(pagerFinder).layout,
+        same(after.layout),
+      );
+      await pumpReaderAndSettle(tester);
+      final restarted = tester.widget<ReaderPagedView>(pagerFinder);
+      expect(restarted.layout.spec.pageHeight, 608);
+      expect(restarted.layout.pages[restarted.pageIndex].start, nextTarget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('662 information and margin settings immediately repaginate', (
+    tester,
+  ) async {
+    await _size(tester, const Size(360, 640));
+    setSingleChapterPrefs({
+      'reader_page_mode': 'paged',
+      'reader_info_mode': 'compact',
+      'reader_vertical_padding': 16.0,
+      'reader_style_v1': jsonEncode({
+        '_unitsV1': true,
+        'tipsConfigured': false,
+      }),
+    });
+    await pumpReaderWidget(tester, _app(_reader()));
+    await pumpReaderAndSettle(tester);
+    ReaderPagedView pager() =>
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
+    final initial = pager().layout;
+    await _openAppearance(tester);
+    await openReaderSettingsCategory(tester, 'page');
+    await setReaderSliderValue(tester, 'reader-vertical-padding', 0);
+    final zeroMargin = pager().layout;
+    expect(zeroMargin, isNot(same(initial)));
+    expect(zeroMargin.spec.pageHeight, initial.spec.pageHeight + 32);
+    final hidden = find.byKey(const ValueKey('reader-info-hidden'));
+    await tester.ensureVisible(hidden);
+    await tester.pumpAndSettle();
+    await tester.tap(hidden);
+    await pumpReaderAndSettle(tester);
+    expect(pager().layout, isNot(same(zeroMargin)));
+    expect(pager().layout.spec.pageHeight, 640);
+    expect(
+      pager().layout.pages.length,
+      lessThanOrEqualTo(initial.pages.length),
+    );
+    final compact = find.byKey(const ValueKey('reader-info-compact'));
+    // Exercise the real setting callback directly after the small-screen
+    // sheet has scrolled to its opposite edge (same approach as sliders).
+    tester.widget<ReaderSettingsChip>(compact).onTap!();
+    // The embedded behavior sheet and its parent each coalesce for 120ms.
+    await tester.pump(const Duration(milliseconds: 300));
+    await pumpReaderAndSettle(tester);
+    expect(pager().layout.spec.pageHeight, zeroMargin.spec.pageHeight);
+    await closeReaderSettingsSheet(tester);
+    await pumpReaderAndSettle(tester);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
@@ -460,6 +737,45 @@ class _Device extends ReaderDevice {
 }
 
 const _previewFont = String.fromEnvironment('READER_PREVIEW_FONT');
+const _footerCapture = String.fromEnvironment('READER_FOOTER_CAPTURE');
+
+Future<void> _captureFooter(
+  WidgetTester tester,
+  String name,
+  ReaderPagedView pager,
+) async {
+  if (_footerCapture.isEmpty || _previewFont.isEmpty) return;
+  final viewport = tester.getRect(_surface);
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(const ValueKey('reader-preview-boundary')),
+  );
+  await tester.runAsync(() async {
+    final directory = Directory('build/validation/reader-footer-662');
+    await directory.create(recursive: true);
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      await File(
+        '${directory.path}/$_footerCapture-$name.png',
+      ).writeAsBytes(bytes!.buffer.asUint8List());
+      await File('${directory.path}/$_footerCapture-$name.json').writeAsString(
+        const JsonEncoder.withIndent('  ').convert({
+          'viewport': {'width': viewport.width, 'height': viewport.height},
+          'pageHeight': pager.layout.spec.pageHeight,
+          'pages': pager.layout.pages.length,
+          'pageIndex': pager.pageIndex,
+          'pageStart': pager.layout.pages[pager.pageIndex].start,
+          'paddingBottom': pager.layout.spec.paddingBottom,
+          'font': 'Microsoft YaHei (injected test font)',
+          'capture':
+              'Flutter widget-engine render on Windows; not an eink device',
+        }),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+}
 
 Future<void> _loadPreviewFont(WidgetTester tester) async {
   if (_previewFont.isEmpty) return;

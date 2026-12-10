@@ -79,8 +79,17 @@ class ReaderLayoutSpec {
 
   @override
   bool operator ==(Object other) =>
-      other is ReaderLayoutSpec &&
-      viewport == other.viewport &&
+      other is ReaderLayoutSpec && _matches(other);
+
+  /// A footer resize must preserve a partially visible text line. Every text
+  /// and column input still has to match before reusing that pixel remainder.
+  bool hasSameLayoutExceptHeight(ReaderLayoutSpec other) =>
+      _matches(other, ignoreHeight: true);
+
+  bool _matches(ReaderLayoutSpec other, {bool ignoreHeight = false}) =>
+      (ignoreHeight
+          ? viewport.width == other.viewport.width
+          : viewport == other.viewport) &&
       textScaler == other.textScaler &&
       bodyStyle == other.bodyStyle &&
       titleStyle == other.titleStyle &&
