@@ -55,7 +55,9 @@ void main() {
         final provider = SecureKeyProvider.instance;
         provider.resetForTest();
         final values = mockSecureKeyStorage();
-        const channel = MethodChannel('fqapp/secure_keys');
+        const channel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         late Directory directory;
@@ -142,7 +144,9 @@ void main() {
       final provider = SecureKeyProvider.instance;
       provider.resetForTest();
       final values = mockSecureKeyStorage();
-      const channel = MethodChannel('fqapp/secure_keys');
+      const channel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       late Directory directory;
@@ -494,7 +498,9 @@ void main() {
     final provider = SecureKeyProvider.instance;
     provider.resetForTest();
     AppLog.instance.clear();
-    const channel = MethodChannel('fqapp/secure_keys');
+    const channel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var fail = true;

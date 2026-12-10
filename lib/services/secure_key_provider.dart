@@ -155,8 +155,22 @@ class SecureKeyProvider {
           // Malformed entry: fall through and replace it (key lost).
         }
       }
+      // Linux fail-closed：读到了却解不开的旧密钥绝不覆盖（否则 EncryptedHive
+      // 会把旧密文当空箱，用户以为数据被清了）。
+      if (stored != null && defaultTargetPlatform == TargetPlatform.linux) {
+        throw StateError('密钥损坏，拒绝替换现有 Linux 密钥');
+      }
       final fresh = Uint8List.fromList(Hive.generateSecureKey());
-      await _storage.write(name, base64Encode(fresh)).timeout(storageTimeout);
+      // Linux 密钥操作持有所有权直到完成；超时的写绝不能与「重试再造一把
+      // 新钥匙」赛跑。
+      final write = _storage.write(name, base64Encode(fresh));
+      await (defaultTargetPlatform == TargetPlatform.linux
+          ? write
+          : write.timeout(storageTimeout));
+      if (defaultTargetPlatform == TargetPlatform.linux &&
+          await _storage.read(name) != base64Encode(fresh)) {
+        throw StateError('Linux 密钥写入确认失败');
+      }
       _cache[name] = fresh;
       if (name == hiveBoxKeyName) _hiveKeyResetPending = false;
       return fresh;
