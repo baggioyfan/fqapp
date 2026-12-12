@@ -2156,6 +2156,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await player.dispose();
   });
+
+  testWidgets(
+    'landscape controls auto-hide after horizontal drag seek and cancelled drag',
+    (tester) async {
+      final player = FakeNativePlayer()
+        ..isPlaying = true
+        ..currentPosition = const Duration(seconds: 30);
+      await tester.pumpWidget(_app(player, shortSeries: true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+      await tester.pump();
+      await _rotateToLandscape(tester);
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+
+      // Horizontal drag seek cancels the active auto-hide timer on start and
+      // must reschedule auto-hide on release.
+      final surface = tester.getRect(
+        find.byKey(const ValueKey('video-surface')),
+      );
+      final drag = await tester.startGesture(surface.center);
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+
+      // Reopen controls, then cancel a horizontal drag mid-gesture: controls
+      // must still auto-hide after 3 seconds instead of staying stuck.
+      await tester.tapAt(surface.center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      final cancelled = await tester.startGesture(surface.center);
+      await cancelled.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await cancelled.cancel();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
 }
 
 class _RateAcknowledgementPlayer extends FakeNativePlayer {

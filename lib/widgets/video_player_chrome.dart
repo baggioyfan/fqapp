@@ -888,12 +888,15 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         !_splitActive) {
       return;
     }
-    if (!_ready ||
+    if (!_visible ||
+        !_ready ||
         _clearScreen ||
         _locked ||
         !_appActive ||
         !widget.playing ||
         _seeking ||
+        _dragSeekOrigin != null ||
+        _dragSeekActive ||
         _overlayOpen ||
         _panelOpen ||
         _boosting ||
@@ -1071,9 +1074,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   }
 
   void _endDragSeek(DragEndDetails details) {
+    final hadDrag = _dragSeekOrigin != null || _dragSeekActive;
     _dragSeekOrigin = null;
-    if (!_dragSeekActive) return;
+    if (!_dragSeekActive) {
+      if (hadDrag) _scheduleHide();
+      return;
+    }
     setState(() => _dragSeekActive = false);
+    _scheduleHide();
     final fraction = _dragFraction(
       // DragEnd 没有位置；沿用最后一次 update 的预览值。
       _seekValue.value == null ? 0 : (_seekValue.value! * _stageWidth),
@@ -1088,6 +1096,16 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       if (mounted && !_seeking) _seekValue.value = null;
     }());
     if (widget.showSeekHint) widget.onSeekHintConsumed?.call();
+  }
+
+  void _cancelDragSeek() {
+    final hadDrag = _dragSeekOrigin != null || _dragSeekActive;
+    _dragSeekOrigin = null;
+    if (_dragSeekActive) {
+      setState(() => _dragSeekActive = false);
+    }
+    if (!_seeking) _seekValue.value = null;
+    if (hadDrag) _scheduleHide();
   }
 
   double _dragFraction(double dx) {
@@ -2689,6 +2707,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onHorizontalDragStart: _startDragSeek,
           onHorizontalDragUpdate: _updateDragSeek,
           onHorizontalDragEnd: _endDragSeek,
+          onHorizontalDragCancel: _cancelDragSeek,
           // 分屏视频盒与横屏整屏的竖直翻页都已关闭（canPage == false），
           // 上下滑改为左半区调亮度、右半区调音量；竖屏整屏不注册这两个
           // 识别器，竖直翻页照旧。
