@@ -1,5 +1,6 @@
 package com.fqapp.fqapp
 
+import io.flutter.embedding.engine.FlutterShellArgs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,5 +54,69 @@ class RendererCompatibilityTest {
         assertEquals("dimensity8100ultra", RendererCompatibility.normalizeDeviceId("Dimensity 8100 Ultra"))
         assertEquals("mt6895", RendererCompatibility.normalizeDeviceId(" MT-6895 "))
         assertEquals("", RendererCompatibility.normalizeDeviceId("---"))
+    }
+
+    @Test fun hasHardwareGles2RequiresAtLeastGles2() {
+        assertFalse(RendererCompatibility.hasHardwareGles2(0))
+        assertFalse(RendererCompatibility.hasHardwareGles2(0x00010000))
+        assertFalse(RendererCompatibility.hasHardwareGles2(0x00010001))
+        assertTrue(RendererCompatibility.hasHardwareGles2(0x00020000))
+        assertTrue(RendererCompatibility.hasHardwareGles2(0x00030000))
+        assertTrue(RendererCompatibility.hasHardwareGles2(0x00030002))
+        assertTrue(RendererCompatibility.hasHardwareGles2(null))
+    }
+
+    @Test fun resolveImpellerOptOutHandlesNoGles2AndChipsetRules() {
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.NO_HARDWARE_GLES2,
+            RendererCompatibility.resolveImpellerOptOut("imx6", "imx6", "", 0),
+        )
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.NO_HARDWARE_GLES2,
+            RendererCompatibility.resolveImpellerOptOut("mt6895", "", "", 0),
+        )
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.MT6895_OR_DIMENSITY_8100,
+            RendererCompatibility.resolveImpellerOptOut("mt6895", "", "", 0x00030002),
+        )
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.MT6895_OR_DIMENSITY_8100,
+            RendererCompatibility.resolveImpellerOptOut("mt6895", "", "", null),
+        )
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.NONE,
+            RendererCompatibility.resolveImpellerOptOut("SM8650", "pineapple", "", 0x00030002),
+        )
+        assertEquals(
+            RendererCompatibility.ImpellerOptOutReason.NONE,
+            RendererCompatibility.resolveImpellerOptOut("SM8650", "pineapple", "", null),
+        )
+    }
+
+    @Test fun applyImpellerOptOutReplacesOnlyImpellerFlags() {
+        val noGlesArgs = FlutterShellArgs(
+            arrayOf(
+                "--enable-impeller",
+                "--impeller-backend=vulkan",
+                "--dart-flags=--foo",
+            ),
+        )
+        RendererCompatibility.applyImpellerOptOut(
+            noGlesArgs,
+            RendererCompatibility.ImpellerOptOutReason.NO_HARDWARE_GLES2,
+        )
+        val noGlesSet = noGlesArgs.toArray().toSet()
+        assertTrue(FlutterShellArgs.ARG_DISABLE_IMPELLER in noGlesSet)
+        assertFalse(FlutterShellArgs.ARG_ENABLE_SOFTWARE_RENDERING in noGlesSet)
+        assertTrue("--dart-flags=--foo" in noGlesSet)
+        assertFalse("--enable-impeller" in noGlesSet)
+        assertFalse("--impeller-backend=vulkan" in noGlesSet)
+
+        val defaultArgs = FlutterShellArgs(arrayOf("--dart-flags=--baz"))
+        RendererCompatibility.applyImpellerOptOut(
+            defaultArgs,
+            RendererCompatibility.ImpellerOptOutReason.NONE,
+        )
+        assertEquals(setOf("--dart-flags=--baz"), defaultArgs.toArray().toSet())
     }
 }

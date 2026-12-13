@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
 import 'app_theme_style.dart';
+import 'renderer_capabilities.dart';
 
 /// 首帧之前的外观预热：只读主题 / 墨水屏 / OLED 三个键，写进全局 notifier。
 ///
@@ -14,22 +16,37 @@ import 'app_theme_style.dart';
 ///
 /// [styleStore] 只给测试用：`AppThemeStyleStore.instance` 是单例，第一次
 /// `load()` 之后就不再读盘，测试没法用它验证样式键这一段。
-Future<void> primeAppearance({AppThemeStyleStore? styleStore}) async {
-  try {
-    await (styleStore ?? AppThemeStyleStore.instance).load();
-    final sp = await SharedPreferences.getInstance();
-    // 与整包本地数据同形：`getString` 在键值被历史写成非 String 时会抛
-    // TypeError，一旦抛出会把同一 try 里的墨水屏/OLED 一起吞掉——那正是用户
-    // 首帧要闪浅色的场景。这里按值判类型，脏数据退化成默认主题。
-    final savedTheme = sp.get(themeModeKey);
-    themeModeNotifier.value = themeModeFromName(
-      savedTheme is String ? savedTheme : null,
-    );
-    einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
-    oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
-  } catch (_) {
-    // 读不到就沿用初值，行为与预热前一致。
+Future<void> primeAppearance({
+  AppThemeStyleStore? styleStore,
+  @visibleForTesting Future<void> Function()? probeRenderer,
+}) async {
+  Future<void> runRendererProbe() async {
+    try {
+      await (probeRenderer ?? probeRendererCapabilities)();
+    } catch (_) {
+      // 渲染能力探测失败只回落默认硬件路径，不阻塞外观预热。
+    }
   }
+
+  Future<void> loadPreferences() async {
+    try {
+      await (styleStore ?? AppThemeStyleStore.instance).load();
+      final sp = await SharedPreferences.getInstance();
+      // 与整包本地数据同形：`getString` 在键值被历史写成非 String 时会抛
+      // TypeError，一旦抛出会把同一 try 里的墨水屏/OLED 一起吞掉——那正是用户
+      // 首帧要闪浅色的场景。这里按值判类型，脏数据退化成默认主题。
+      final savedTheme = sp.get(themeModeKey);
+      themeModeNotifier.value = themeModeFromName(
+        savedTheme is String ? savedTheme : null,
+      );
+      einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
+      oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    } catch (_) {
+      // 读不到就沿用初值，行为与预热前一致。
+    }
+  }
+
+  await Future.wait<void>([runRendererProbe(), loadPreferences()]);
 }
 
 /// 带等待上限的预热：`runApp` 不能为了等偏好而被平台通道无限期挡住。
@@ -39,8 +56,10 @@ Future<void> primeAppearance({AppThemeStyleStore? styleStore}) async {
 Future<void> primeWithBudget(
   Duration budget, {
   AppThemeStyleStore? styleStore,
+  @visibleForTesting Future<void> Function()? probeRenderer,
 }) async {
   await primeAppearance(
     styleStore: styleStore,
+    probeRenderer: probeRenderer,
   ).timeout(budget, onTimeout: () {});
 }

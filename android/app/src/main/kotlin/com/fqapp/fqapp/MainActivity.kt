@@ -13,11 +13,12 @@ class MainActivity : FlutterActivity() {
     // 过渡事件漏发导致的 HardwareKeyboard 派发丢失影响。
     private var volumeKeyEnabled = false
     private var volumeChannel: MethodChannel? = null
+    private var rendererChannel: MethodChannel? = null
 
     override fun getFlutterShellArgs(): FlutterShellArgs = super.getFlutterShellArgs().also {
         // Runs before the engine/FlutterLoader starts; configureFlutterEngine is
         // too late to select the process-wide rendering backend.
-        RendererCompatibility.configure(it)
+        RendererCompatibility.configure(this, it)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -44,6 +45,21 @@ class MainActivity : FlutterActivity() {
         // 小米澎湃 OS 公平运行内存：收 TRIM/KILL 广播，转发 Dart 处理后回系统。
         flutterEngine.plugins.add(FairMemoryPlugin())
 
+        rendererChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "fqapp/renderer",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "hasHardwareGles2" ->
+                            result.success(RendererCompatibility.hasHardwareGles2(this))
+
+                        else -> result.notImplemented()
+                    }
+                }
+            }
+
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
         volumeChannel = MethodChannel(
@@ -60,6 +76,14 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        rendererChannel?.setMethodCallHandler(null)
+        rendererChannel = null
+        volumeChannel?.setMethodCallHandler(null)
+        volumeChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent?): Boolean {

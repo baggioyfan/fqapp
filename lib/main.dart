@@ -35,6 +35,8 @@ import 'services/shell_visibility.dart';
 import 'services/app_theme.dart';
 import 'services/app_theme_style.dart';
 import 'services/appearance_prewarm.dart';
+import 'services/renderer_capabilities.dart';
+import 'widgets/wenku/src/performance_preferences.dart';
 import 'services/app_style_tokens.dart';
 import 'services/api_client.dart';
 import 'services/audio_download_store.dart';
@@ -264,6 +266,7 @@ Future<void> _loadLocalData() async {
     // 不该排在并行段之后串行等。prefs 读失败即启动失败(失败页 + 重试);
     // 样式 store 是可选外观偏好,内部吞错,读失败只回落默认外观(#421)。
     spFuture,
+    optional(probeRendererCapabilities),
     themeStyleFuture,
   ]);
   // 平板模式开关：异步读、不进上面的闸门。它只影响外壳布局，读不到就按
@@ -418,7 +421,10 @@ class _FqAppState extends State<FqApp> {
                 final effectiveMode = eink ? ThemeMode.light : mode;
                 return ValueListenableBuilder<AppThemeStyle>(
                   valueListenable: _styleStore,
-                  builder: (context, style, _) => MaterialApp(
+                  builder: (context, style, _) =>
+                      ValueListenableBuilder<bool>(
+                        valueListenable: softwareGpuRenderingNotifier,
+                        builder: (context, softwareGpu, _) => MaterialApp(
                     navigatorKey: _navigatorKey,
                     navigatorObservers: [
                       _audioRoutes,
@@ -442,7 +448,7 @@ class _FqAppState extends State<FqApp> {
                       // entry read the same discrete style. It is installed in
                       // the builder (not in a page) on purpose; see
                       // [AppUiScope].
-                      return AppUiScope(
+                      final content = AppUiScope(
                         store: _styleStore,
                         child: AnnotatedRegion<SystemUiOverlayStyle>(
                           // Routes without an AppBar need a live fallback above
@@ -469,6 +475,19 @@ class _FqAppState extends State<FqApp> {
                                 ? DesktopAppFrame(child: playback)
                                 : playback,
                           ),
+                        ),
+                      );
+                      if (!softwareGpu) return content;
+                      return MediaQuery(
+                        data: MediaQuery.of(
+                          context,
+                        ).copyWith(disableAnimations: true),
+                        child: PerformanceScope(
+                          preferences: const PerformancePreferences(
+                            enabled: true,
+                          ),
+                          explicitReduceMotion: true,
+                          child: content,
                         ),
                       );
                     },
@@ -501,6 +520,7 @@ class _FqAppState extends State<FqApp> {
                       initializer: _initializeData,
                       child: RootShell(backendStarter: widget.backendStarter),
                     ),
+                  ),
                   ),
                 );
               },

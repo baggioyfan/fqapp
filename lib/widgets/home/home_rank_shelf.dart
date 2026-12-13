@@ -12,6 +12,7 @@ import '../../models/book_detail.dart' show formatCounter;
 import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
+import '../../services/renderer_capabilities.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_media_card.dart';
@@ -1106,7 +1107,10 @@ class _ShelfPainter extends CustomPainter {
         : (palette.dark ? const Color(0x1AFFFFFF) : const Color(0x29000000));
     final strokeWidth = palette.eink ? 1.0 : 0.8;
 
-    if (pose.weight > 0.05 && !palette.eink && !palette.oled) {
+    if (pose.weight > 0.05 &&
+        !palette.eink &&
+        !palette.oled &&
+        !usesSoftwareGpuRendering) {
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(
