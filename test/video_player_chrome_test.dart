@@ -945,30 +945,39 @@ void main() {
   });
 
   testWidgets(
-    'shortSeries portrait double tap has no like or playback action',
+    'shortSeries portrait double tap toggles playback only in the center third',
     (tester) async {
-      // 用户移除了点赞；保留双击吞单击，避免一次双击被当成两次暂停。
+      // 官方竖屏双击点赞已移除；双击本身保留为通用手势，但只在中间三分之一
+      // 切播放——左右两条窄带按产品决定不做 ±10s，避免误触。
       final player = FakeNativePlayer()..isPlaying = true;
       await tester.pumpWidget(_app(player, shortSeries: true));
       await tester.pumpAndSettle();
-      final surface = tester.getCenter(
-        find.byKey(const ValueKey('video-surface')),
-      );
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
+      final rect = tester.getRect(find.byKey(const ValueKey('video-surface')));
+      final center = rect.center;
+      // 首帧会按上次保存的倍速回放一次 `rate:`，先清掉再数手势调用。
+      player.calls.clear();
+      await _doubleTapAt(tester, center);
+      await tester.pump(const Duration(milliseconds: 301));
       expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
-      expect(player.calls.where((call) => call == 'pause'), isEmpty);
-      expect(player.calls.where((call) => call == 'play'), isEmpty);
-      // 连续双击同样不出现动画或切换播放。
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const ValueKey('player-toast')), findsNothing);
+      expect(player.calls, ['pause']);
+      expect(player.isPlaying, isFalse);
+      // 中带再双击一次：恢复播放。
+      await _doubleTapAt(tester, center);
+      await tester.pump(const Duration(milliseconds: 301));
+      expect(player.calls, ['pause', 'play']);
+      expect(player.isPlaying, isTrue);
+      // 左/右三分之一双击：不切播放、不快进快退、也不弹 ±10s 提示。
+      player.calls.clear();
+      await _doubleTapAt(tester, Offset(rect.left + 8, center.dy));
+      await tester.pump(const Duration(milliseconds: 301));
+      await _doubleTapAt(tester, Offset(rect.right - 8, center.dy));
+      await tester.pump(const Duration(milliseconds: 301));
+      expect(player.calls, isEmpty);
+      expect(player.isPlaying, isTrue);
+      expect(find.text('快退10秒'), findsNothing);
+      expect(find.text('快进10秒'), findsNothing);
       expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
-      expect(player.calls.where((call) => call == 'pause'), isEmpty);
-      expect(player.calls.where((call) => call == 'play'), isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     },
@@ -2162,6 +2171,13 @@ class _RateAcknowledgementPlayer extends FakeNativePlayer {
 
 /// 模拟「进全屏后设备横过来」：横屏布局只按窗口宽高判定，测试里得把窗口
 /// 真的变宽，光点「全屏观看」不会改视口。
+Future<void> _doubleTapAt(WidgetTester tester, Offset point) async {
+  await tester.tapAt(point);
+  await tester.pump(const Duration(milliseconds: 80));
+  await tester.tapAt(point);
+  await tester.pump(const Duration(milliseconds: 80));
+}
+
 Future<void> _rotateToLandscape(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(800, 600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
