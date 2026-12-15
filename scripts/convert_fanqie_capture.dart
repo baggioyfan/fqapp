@@ -49,6 +49,15 @@ Future<void> main(List<String> args) async {
   }
   final records = parser.records;
   final shelfIds = parser.shelfIds;
+  final coverage = parser.observedCoverage;
+  final shelfWritable =
+      !parser.shelfSourceFailed && coverage?.incomplete != true;
+  if (!shelfWritable) {
+    stderr.writeln(
+      '书架未完成对账，输出只包含浏览历史：'
+      '${coverage?.message ?? '书架数据未能采集成功'}\n',
+    );
+  }
   var matched = 0;
   if (args.length == 3) {
     for (final record in records) {
@@ -66,9 +75,10 @@ Future<void> main(List<String> args) async {
       'version': 1,
       'createdAt': DateTime.now().millisecondsSinceEpoch,
       'shelf': [
-        for (final record in records)
-          if (shelfIds.contains(record['id']))
-            {...record, 'addedAt': record['time']},
+        if (shelfWritable)
+          for (final record in records)
+            if (shelfIds.contains(record['id']))
+              {...record, 'addedAt': record['time']},
       ],
       'history': records,
       'watched': [],
@@ -88,6 +98,9 @@ Future<void> main(List<String> args) async {
       'skippedNonNovelOrDeleted': parser.skipped,
       'receivedResponses': parser.received,
       'failedResponses': parser.failed,
+      'incompleteResponses': parser.incomplete,
+      'shelfWritable': shelfWritable,
+      'shelfCoverage': coverage?.toJson(),
       'directoryMatched': matched,
     }),
   );

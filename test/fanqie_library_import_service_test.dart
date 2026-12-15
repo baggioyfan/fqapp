@@ -234,5 +234,93 @@ void main() {
         expect(LibraryStore.instance.historySnapshot(), hasLength(3));
       },
     );
+
+    test(
+      'incomplete shelf coverage merges history without writing shelf',
+      () async {
+        final capture = FanqieLibraryCapture({
+          'parts': <String>[],
+          'sources': <Map<String, dynamic>>[
+            _source('shelf_list', {
+              'total_count': 5000,
+              'book_shelf_info_all': [
+                {'book_id': '1', 'book_type': 0, 'book_name': 'Shelved 1'},
+              ],
+            }),
+            _source('history', {
+              'data_list': [
+                {
+                  'book_id': '1',
+                  'book_type': 0,
+                  'book_name': 'Shelved 1',
+                  'read_timestamp_ms': 1000,
+                },
+                {
+                  'book_id': '2',
+                  'book_type': 0,
+                  'book_name': 'History Only 2',
+                  'read_timestamp_ms': 2000,
+                },
+              ],
+            }),
+          ],
+        });
+        final service = FanqieLibraryImportService();
+        final preview = await service.prepare(
+          capture,
+          BackendRequest(),
+          (_) {},
+          directoryLoader: (bookId) async => _chapters(bookId),
+        );
+
+        expect(preview.shelfCoverage, isNotNull);
+        expect(preview.shelfCoverage!.expected, 5000);
+        expect(preview.shelfCoverage!.received, 1);
+        expect(preview.shelfCoverage!.incomplete, isTrue);
+        expect(preview.shelfWritable, isFalse);
+        expect(preview.shelfCount, 0);
+
+        final result = await service.merge(preview);
+        expect(result.shelf, 0);
+        expect(result.history, 2);
+        expect(ShelfStore.instance.records(), isEmpty);
+        expect(
+          LibraryStore.instance.historySnapshot().map((r) => r['id']),
+          unorderedEquals(['1', '2']),
+        );
+      },
+    );
+
+    test('verified shelf coverage permits writing shelf entries', () async {
+      final capture = FanqieLibraryCapture({
+        'parts': <String>[],
+        'sources': <Map<String, dynamic>>[
+          _source('shelf_list', {
+            'total_count': 2,
+            'book_shelf_info_all': [
+              {'book_id': '1', 'book_type': 0, 'book_name': 'Shelved 1'},
+              {'book_id': '2', 'book_type': 0, 'book_name': 'Shelved 2'},
+            ],
+          }),
+        ],
+      });
+      final service = FanqieLibraryImportService();
+      final preview = await service.prepare(
+        capture,
+        BackendRequest(),
+        (_) {},
+        directoryLoader: (bookId) async => _chapters(bookId),
+      );
+
+      expect(preview.shelfCoverage!.verified, isTrue);
+      expect(preview.shelfWritable, isTrue);
+      expect(preview.shelfCount, 2);
+      final result = await service.merge(preview);
+      expect(result.shelf, 2);
+      expect(
+        ShelfStore.instance.records().map((r) => r.item.id),
+        unorderedEquals(['1', '2']),
+      );
+    });
   });
 }

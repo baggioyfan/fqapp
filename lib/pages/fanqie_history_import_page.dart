@@ -276,16 +276,23 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       return '历史文件仅包含阅读记录，将全部 ${parsed.records.length} 本导入浏览历史，'
           '不加入书架；保留较新的本机阅读位置。';
     }
-    if (parsed.shelfCount == 0 && parsed.shelfSourceFailed) {
-      return '书架接口未能采集成功，本次仅将 ${parsed.records.length} 本导入浏览历史，'
+    final coverage = parsed.shelfCoverage;
+    if (parsed.shelfCount == 0 && !parsed.shelfWritable) {
+      final reason = coverage?.message ?? '书架接口未能采集成功。';
+      return '$reason本次仅将 ${parsed.records.length} 本导入浏览历史，'
+          '不写入书架；保留较新的本机阅读位置。';
+    }
+    if (coverage == null) {
+      return '未取得可核对的番茄书架数据，本次仅将 ${parsed.records.length} 本导入浏览历史，'
           '不写入书架；保留较新的本机阅读位置。';
     }
     if (parsed.shelfCount == 0) {
       return '番茄账号书架中暂无小说，本次仅将 ${parsed.records.length} 本导入浏览历史；'
-          '保留较新的本机阅读位置。';
+          '保留较新的本机阅读位置。${coverage.message}';
     }
     return '仅将番茄书架中的 ${parsed.shelfCount} 本加入本机书架，'
-        '全部 ${parsed.records.length} 本加入浏览历史，保留较新的本机阅读位置。';
+        '全部 ${parsed.records.length} 本加入浏览历史，保留较新的本机阅读位置。'
+        '${coverage.message}';
   }
 
   String _mergeButtonLabel(FanqieImportPreview parsed) => parsed.shelfCount > 0
@@ -627,6 +634,11 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       children: [
         if (capture.stopReason.isNotEmpty)
           SettingsMessage(message: capture.stopReason, error: true),
+        if (capture.shelfCoverage case final coverage?)
+          SettingsMessage(
+            message: coverage.message,
+            error: coverage.incomplete,
+          ),
         Text(
           '已保存 ${capture.parts.length} 个分卷，失败 ${capture.failed} 个响应。'
           '响应数量不是书籍数量。',

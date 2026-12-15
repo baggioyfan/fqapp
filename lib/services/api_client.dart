@@ -68,6 +68,7 @@ class ApiClient {
     int bookType = 0,
     List<String> bookIds = const [],
     String? folderId,
+    int? count,
   }) async {
     final response = await _get(
       '$_base/api/v1/account/fanqie/library',
@@ -82,6 +83,7 @@ class ApiClient {
             'book_type': bookType,
             'book_ids': bookIds,
             'folder_id': ?folderId,
+            'count': ?count,
           }),
         ),
       ),
