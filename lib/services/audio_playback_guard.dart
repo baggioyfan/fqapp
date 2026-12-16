@@ -290,9 +290,6 @@ extension _AudioPlaybackQueries on _AudioPlaybackController {
   /// 当前字幕轨是否由本地估算生成（服务端没有文稿时的兜底）。
   bool get subtitlesEstimated => _subtitlesEstimated;
 
-  /// 当前这本书的跳过片头/片尾配置。
-  AudioSkipPoints get skipPoints => _skipPoints;
-
   /// 写入跳过片头/片尾（按书持久化）。
   Future<void> setSkipPoints(AudioSkipPoints points) async {
     _skipPoints = points;

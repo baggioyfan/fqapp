@@ -384,13 +384,12 @@ void main() {
     expect(find.text('暂无可选音色'), findsOneWidget);
   });
 
-  testWidgets('a recording counts episodes in the catalog and the more panel', (
-    tester,
-  ) async {
+  testWidgets('a recording counts episodes in the catalog', (tester) async {
     await _mount(tester, _RealSession());
+    // 播放设置面板已移除重复的「书籍目录」入口，目录改由控制行的「目录」按钮打开。
     await tester.tap(find.byKey(const ValueKey('audio_more')));
     await tester.pumpAndSettle();
-    expect(find.text('共 3 集'), findsOneWidget);
+    expect(find.text('书籍目录'), findsNothing);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 

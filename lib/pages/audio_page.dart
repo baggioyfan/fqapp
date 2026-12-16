@@ -59,6 +59,8 @@ import '../widgets/comment_images.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_sheet.dart';
 import '../services/webdav_auto_sync.dart';
+import '../widgets/settings/settings_presentation.dart';
+import '../widgets/settings/settings_widgets.dart';
 import 'detail_page.dart';
 import 'reader_page.dart';
 import 'system_tts_settings_page.dart';
@@ -220,6 +222,7 @@ typedef _MoreSnapshot = ({
   bool autoAdvance,
   int? sleepMinutes,
   bool sleepAtChapterEnd,
+  AudioSkipPoints skipPoints,
 });
 
 typedef _RoutePlayback = ({
@@ -1431,238 +1434,137 @@ class _AudioPageState extends State<AudioPage> {
     await showHomeSheet<void>(
       context: context,
       title: '播放设置',
-      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       children: [
         Builder(
           builder: (sheetContext) {
             final palette = HomePalette.of(sheetContext);
-            return Material(
-              color: homeSheetCardColor(palette),
-              borderRadius: BorderRadius.circular(18),
-              clipBehavior: Clip.antiAlias,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: palette.line.withValues(alpha: 0.6),
-                    width: 0.8,
+            final radius = AudioQuickRows.cardRadiusOf(sheetContext, palette);
+            final dividerColor = palette.line.withValues(
+              alpha: palette.eink ? 0.9 : 0.55,
+            );
+            return ValueListenableBuilder<_MoreSnapshot>(
+              valueListenable: c._moreState,
+              builder: (context, snapshot, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // 顶部三列快捷卡：语速(dh) / 定时(di) / 音色(aag)。
+                  AudioQuickRows(
+                    rateLabel: '${_AudioPageState._rateLabel(c._rate)}x',
+                    rateActive: (c._rate - 1.0).abs() > 0.01,
+                    timerLabel: sleepTimerLabel(
+                      atChapterEnd: snapshot.sleepAtChapterEnd,
+                      remaining: c._sleepRemaining,
+                    ),
+                    timerActive:
+                        snapshot.sleepAtChapterEnd || c._sleepRemaining != null,
+                    toneLabel: _currentToneLabel,
+                    // 先关掉当前面板再开子面板，避免两个 sheet 叠在一起。
+                    onRate: () {
+                      Navigator.pop(context);
+                      unawaited(_showRates());
+                    },
+                    onTimer: () {
+                      Navigator.pop(context);
+                      unawaited(_showSleepTimer());
+                    },
+                    onTone: () {
+                      Navigator.pop(context);
+                      unawaited(_showVoices());
+                    },
                   ),
-                ),
-                child: ValueListenableBuilder<_MoreSnapshot>(
-                  valueListenable: c._moreState,
-                  builder: (context, snapshot, _) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // 官方 bik.xml 的面板只有三行快捷入口：
-                      // 语速(dh) / 定时(di) / 音色(aag)。
-                      AudioQuickRows(
-                        rateLabel: '${_AudioPageState._rateLabel(c._rate)}x',
-                        timerLabel: sleepTimerLabel(
-                          atChapterEnd: snapshot.sleepAtChapterEnd,
-                          remaining: c._sleepRemaining,
+                  const SizedBox(height: 12),
+                  SettingsPresentation(
+                    child: Material(
+                      color: homeSheetCardColor(palette),
+                      clipBehavior: Clip.antiAlias,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(radius),
+                        side: BorderSide(
+                          color: palette.eink
+                              ? Colors.black
+                              : palette.line.withValues(alpha: 0.7),
+                          width: 0.8,
                         ),
-                        toneLabel: _currentToneLabel,
-                        // 与原来的「定时关闭」行一致：先关掉这个面板再开
-                        // 子面板，避免两个 sheet 叠在一起（叠层后遮罩会
-                        // 吃掉后续点击）。
-                        onRate: () {
-                          Navigator.pop(context);
-                          unawaited(_showRates());
-                        },
-                        onTimer: () {
-                          Navigator.pop(context);
-                          unawaited(_showSleepTimer());
-                        },
-                        onTone: () {
-                          Navigator.pop(context);
-                          unawaited(_showVoices());
-                        },
                       ),
-                      Divider(
-                        height: 1,
-                        indent: 16,
-                        color: palette.line.withValues(alpha: 0.5),
-                      ),
-                      // 官方 du/dq：跳过片头/片尾按书保存，默认关闭。
-                      AudioSkipPointsRows(
-                        points: c.skipPoints,
-                        onChanged: (points) =>
-                            unawaited(c.setSkipPoints(points)),
-                      ),
-                      Divider(
-                        height: 1,
-                        indent: 68,
-                        color: palette.line.withValues(alpha: 0.5),
-                      ),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 2,
-                        ),
-                        leading: Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: const Color(
-                              0xFF10B981,
-                            ).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(10),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // 按书保存的跳过片头 / 片尾（官方 du / dq），默认关闭。
+                          AudioSkipPointsRows(
+                            points: snapshot.skipPoints,
+                            onChanged: (points) =>
+                                unawaited(c.setSkipPoints(points)),
                           ),
-                          child: const Icon(
-                            LucideIcons.list,
-                            size: 20,
-                            color: Color(0xFF10B981),
+                          Divider(
+                            height: 1,
+                            indent: 48,
+                            endIndent: 16,
+                            color: dividerColor,
                           ),
-                        ),
-                        title: Text(
-                          '书籍目录',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 15,
-                            color: palette.ink,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '共 ${c._chapters.length} ${c._mode == 'narrator' ? '集' : '章'}',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.muted,
-                          ),
-                        ),
-                        trailing: Icon(
-                          LucideIcons.chevron_right,
-                          size: 18,
-                          color: palette.muted,
-                        ),
-                        onTap: () {
-                          Navigator.pop(context);
-                          unawaited(_showCatalog());
-                        },
-                      ),
-                      Divider(
-                        height: 1,
-                        indent: 68,
-                        color: palette.line.withValues(alpha: 0.5),
-                      ),
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 2,
-                        ),
-                        leading: Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: const Color(
-                              0xFFF59E0B,
-                            ).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(
-                            LucideIcons.skip_forward,
-                            size: 20,
-                            color: Color(0xFFF59E0B),
-                          ),
-                        ),
-                        title: Text(
-                          '自动下一章',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 15,
-                            color: palette.ink,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '当前章节播完后自动连播',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.muted,
-                          ),
-                        ),
-                        trailing: Switch(
-                          key: const ValueKey('audio-auto-next'),
-                          value: snapshot.autoAdvance,
-                          onChanged: snapshot.loading
-                              ? null
-                              : (enabled) {
-                                  if (!mounted || c._loading) return;
-                                  c._setAutoAdvance(enabled);
-                                },
-                        ),
-                        onTap: snapshot.loading
-                            ? null
-                            : () {
-                                if (!mounted || c._loading) return;
-                                c._setAutoAdvance(!snapshot.autoAdvance);
-                              },
-                      ),
-                      Divider(
-                        height: 1,
-                        indent: 68,
-                        color: palette.line.withValues(alpha: 0.5),
-                      ),
-                      ValueListenableBuilder<bool>(
-                        valueListenable:
-                            AudioPreferences.instance.backgroundPlayback,
-                        builder: (context, bgEnabled, _) => ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 2,
-                          ),
-                          leading: Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: const Color(
-                                0xFF8B5CF6,
-                              ).withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
+                          SettingsRow(
+                            icon: LucideIcons.repeat,
+                            title: '自动下一章',
+                            subtitle: '当前章节播完后自动连播',
+                            enabled: !snapshot.loading,
+                            trailing: SettingsSwitch(
+                              switchKey: const ValueKey('audio-auto-next'),
+                              semanticLabel: '自动下一章',
+                              value: snapshot.autoAdvance,
+                              onChanged: snapshot.loading
+                                  ? null
+                                  : (enabled) {
+                                      if (!mounted || c._loading) return;
+                                      c._setAutoAdvance(enabled);
+                                    },
                             ),
-                            child: const Icon(
-                              LucideIcons.headphones,
-                              size: 20,
-                              color: Color(0xFF8B5CF6),
-                            ),
+                            onTap: snapshot.loading
+                                ? null
+                                : () {
+                                    if (!mounted || c._loading) return;
+                                    c._setAutoAdvance(!snapshot.autoAdvance);
+                                  },
                           ),
-                          title: Text(
-                            '后台听书与保活',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15,
-                              color: palette.ink,
-                            ),
+                          Divider(
+                            height: 1,
+                            indent: 48,
+                            endIndent: 16,
+                            color: dividerColor,
                           ),
-                          subtitle: Text(
-                            '切到后台或锁屏时继续播放并常驻控制卡片',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: palette.muted,
-                            ),
-                          ),
-                          trailing: Switch(
-                            key: const ValueKey('audio-background-playback'),
-                            value: bgEnabled,
-                            onChanged: (enabled) {
-                              unawaited(
-                                AudioPreferences.instance.setBackgroundPlayback(
-                                  enabled,
+                          ValueListenableBuilder<bool>(
+                            valueListenable:
+                                AudioPreferences.instance.backgroundPlayback,
+                            builder: (context, bgEnabled, _) => SettingsRow(
+                              icon: LucideIcons.headphones,
+                              title: '后台听书与保活',
+                              subtitle: '切到后台或锁屏时继续播放',
+                              trailing: SettingsSwitch(
+                                switchKey: const ValueKey(
+                                  'audio-background-playback',
                                 ),
-                              );
-                            },
-                          ),
-                          onTap: () {
-                            final next = !bgEnabled;
-                            unawaited(
-                              AudioPreferences.instance.setBackgroundPlayback(
-                                next,
+                                semanticLabel: '后台听书与保活',
+                                value: bgEnabled,
+                                onChanged: (enabled) {
+                                  unawaited(
+                                    AudioPreferences.instance
+                                        .setBackgroundPlayback(enabled),
+                                  );
+                                },
                               ),
-                            );
-                          },
-                        ),
+                              onTap: () {
+                                unawaited(
+                                  AudioPreferences.instance
+                                      .setBackgroundPlayback(!bgEnabled),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
             );
           },
