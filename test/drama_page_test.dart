@@ -309,15 +309,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       await tester.tapAt(surface);
       await tester.pump(const Duration(milliseconds: 80));
+      expect(player.playing, gesture == 1);
     }
     expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
     expect(DiggStore.instance.containsItem(_item('8-0')), isFalse);
     expect(ShelfStore.instance.containsItem(_item('8-0')), isFalse);
-    expect(player.calls.where((call) => call == 'pause'), isEmpty);
-    await tester.pump(const Duration(milliseconds: 900));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'play'), hasLength(1));
+    await tester.pump(const Duration(milliseconds: 301));
     await tester.tapAt(surface);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(2));
     await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
     // sheet 在首帧布局后才启动 200ms 动画，再推进两帧让惰性格子挂载。
     await tester.pump();
