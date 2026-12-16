@@ -107,7 +107,7 @@ class SystemTtsPreferences {
               volume: sp.getDouble('system_tts_volume'),
             ).safeVolume
           : null,
-      rate: rate.isFinite ? rate.clamp(0.5, 3) : 1,
+      rate: rate.isFinite ? rate.clamp(0.5, 4) : 1,
     );
   }
 

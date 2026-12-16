@@ -297,8 +297,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
             Slider(
               value: rate,
               min: 0.5,
-              max: 3,
-              divisions: 25,
+              max: 4,
+              divisions: 35,
               label: '${rate.toStringAsFixed(1)}×',
               onChanged: _saving
                   ? null
@@ -342,8 +342,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
           context,
           value: rate,
           min: .5,
-          max: 3,
-          divisions: 25,
+          max: 4,
+          divisions: 35,
           onChanged: _saving
               ? null
               : (value) => setState(() {
