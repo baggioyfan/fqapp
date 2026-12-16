@@ -903,15 +903,33 @@ class Episode {
 class SearchTab {
   final String title;
   final List<MediaItem> items;
+  final List<SearchAuthor> authors;
   final bool? hasMore;
   final int? nextOffset;
 
   SearchTab({
     required this.title,
     required this.items,
+    this.authors = const [],
     this.hasMore,
     this.nextOffset,
   });
+}
+
+class SearchAuthor {
+  const SearchAuthor({
+    required this.id,
+    required this.name,
+    this.avatar = '',
+    this.representativeWorkTitle = '',
+    this.level = '',
+  });
+
+  final String id;
+  final String name;
+  final String avatar;
+  final String representativeWorkTitle;
+  final String level;
 }
 
 /// Parses the normalized directory payload into chapter lists grouped by
@@ -1097,10 +1115,16 @@ List<SearchTab> parseSearchTabs(Map<String, dynamic> payload, {int? tabType}) {
     final title = (requestedTitle ?? rawTab['title'] ?? '').toString();
     final rawItems = rawTab['data'];
     final items = <MediaItem>[];
+    final authors = <SearchAuthor>[];
     if (rawItems is List) {
       for (final rawItem in rawItems) {
         if (rawItem is! Map) continue;
         final item = Map<String, dynamic>.from(rawItem);
+        final author = _parseSearchAuthor(item);
+        if (author != null) {
+          authors.add(author);
+          continue;
+        }
         final videoData = item['video_data'];
         if (videoData is List && videoData.isNotEmpty) {
           for (final child in videoData) {
@@ -1137,6 +1161,7 @@ List<SearchTab> parseSearchTabs(Map<String, dynamic> payload, {int? tabType}) {
     return SearchTab(
       title: title,
       items: items,
+      authors: authors,
       hasMore: rawTab['has_more'] is bool ? rawTab['has_more'] as bool : null,
       nextOffset: _asInt(rawTab['next_offset']),
     );
@@ -1175,6 +1200,7 @@ List<SearchTab> separateManjuSearchTabs(List<SearchTab> tabs) {
         items: const {'短剧', '小说', '书籍', '漫画', '听书'}.contains(tab.title)
             ? tab.items.where((item) => item.kind != 'manju').toList()
             : tab.items,
+        authors: tab.authors,
         hasMore: tab.hasMore,
         nextOffset: tab.nextOffset,
       ),
@@ -1215,6 +1241,69 @@ const _searchMediaContentKeys = <String>[
   'author',
   'author_name',
 ];
+
+SearchAuthor? _parseSearchAuthor(Map<String, dynamic> item) {
+  if (_asInt(item['show_type']) != 132) return null;
+  final profiles = _asMapList(item['search_user_data']);
+  if (profiles == null) return null;
+
+  String text(Map<dynamic, dynamic> map, List<String> keys) {
+    for (final key in keys) {
+      final value = map[key];
+      final result = value?.toString().trim() ?? '';
+      if (result.isNotEmpty) return result;
+    }
+    return '';
+  }
+
+  for (final profile in profiles) {
+    if (!_flag(profile, const ['is_author'])) continue;
+    final id = text(profile, const ['user_id', 'user_id_str']);
+    if (id.isEmpty || id == '0') continue;
+    final name = text(profile, const ['user_name']);
+    final cardName = text(item, const ['cell_name']);
+    final displayName = name.isEmpty ? cardName : name;
+    if (displayName.isEmpty) continue;
+    final avatar = text(profile, const [
+      'expand_user_avatar',
+      'user_avatar',
+      'avatar',
+    ]);
+    final cardAvatar = text(item, const ['attach_picture']);
+    var featuredWork = text(item, const ['cell_abstract']);
+    if (featuredWork.startsWith('《') && featuredWork.endsWith('》')) {
+      featuredWork = featuredWork.substring(1, featuredWork.length - 1).trim();
+    }
+    var level = '';
+    final titleInfos = _asMapList(profile['user_title_infos']);
+    if (titleInfos != null) {
+      for (final info in titleInfos) {
+        final label = text(info, const ['title_text']);
+        if (label.isNotEmpty && _flag(info, const ['is_author_title'])) {
+          level = label;
+          break;
+        }
+      }
+      if (level.isEmpty) {
+        for (final info in titleInfos) {
+          final label = text(info, const ['title_text']);
+          if (label.isNotEmpty) {
+            level = label;
+            break;
+          }
+        }
+      }
+    }
+    return SearchAuthor(
+      id: id,
+      name: displayName,
+      avatar: avatar.isEmpty ? cardAvatar : avatar,
+      representativeWorkTitle: featuredWork,
+      level: level,
+    );
+  }
+  return null;
+}
 
 bool _isSearchMediaNode(Map<String, dynamic> item) {
   bool hasValue(Map<dynamic, dynamic> candidate, String key) {

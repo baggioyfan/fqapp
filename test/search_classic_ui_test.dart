@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/author_profile.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/search_discovery.dart';
+import 'package:fqapp/pages/author_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -15,6 +17,7 @@ import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/classic_search_scope_bar.dart';
+import 'package:fqapp/widgets/search/search_author_tile.dart';
 import 'package:fqapp/widgets/search/search_media_tile.dart';
 import 'package:fqapp/widgets/search/search_score_filter.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
@@ -70,6 +73,59 @@ void main() {
       (await SharedPreferences.getInstance()).getBool('search_list_view'),
       isFalse,
     );
+  });
+
+  testWidgets('classic search shows author results in both layouts', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        AppThemeStyle.classic,
+        SearchPage(
+          initialQuery: '菜鸟卫',
+          searchLoader: _loader((query, {required tabType, required offset}) {
+            return [
+              SearchTab(
+                title: '综合',
+                items: [_item('book-1', '普通作品')],
+                authors: const [
+                  SearchAuthor(
+                    id: '3883065818228779',
+                    name: '菜鸟卫',
+                    representativeWorkTitle: '剧透铠甲：传奇抗压王李昊天',
+                    level: '作家Lv.4',
+                  ),
+                ],
+                hasMore: false,
+              ),
+            ];
+          }),
+          authorLoader: (authorId) async => const AuthorProfile(
+            id: '3883065818228779',
+            name: '菜鸟卫',
+            level: '作家Lv.4',
+            works: [
+              AuthorWork(id: '7451956009628601369', title: '剧透铠甲：传奇抗压王李昊天'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SearchAuthorTile), findsOneWidget);
+    expect(find.byType(ClassicSearchResultRow), findsOneWidget);
+    expect(find.text('代表作《剧透铠甲：传奇抗压王李昊天》'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('search-layout-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchAuthorTile), findsOneWidget);
+    expect(find.byType(HomeMediaCard), findsOneWidget);
+
+    await tester.tap(find.byType(SearchAuthorTile));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthorPage), findsOneWidget);
+    expect(find.text('剧透铠甲：传奇抗压王李昊天'), findsOneWidget);
   });
 
   testWidgets('switching style keeps the query, results and request count', (
