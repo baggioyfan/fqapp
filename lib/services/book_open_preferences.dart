@@ -74,6 +74,12 @@ class BookOpenPreferences {
     }
   }
 
+  Future<void> reload() async {
+    await _loading;
+    _loaded = false;
+    await load();
+  }
+
   /// 忘掉已加载状态，让下一次 [load] 重新读 SharedPreferences。
   ///
   /// 只为测试存在：`_loaded` 是进程级一次性守卫，`setMockInitialValues`

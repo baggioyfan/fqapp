@@ -2586,6 +2586,9 @@ Future<void> openBookDetail(
   // 书旗条目走自己的详情页：它的 bookId 是另一套命名空间，番茄的 DetailPage
   // 会拿这个 id 去查番茄接口，必然查不到。
   if (isShuqiItem(item)) {
+    final preferences = BookOpenPreferences.instance;
+    await preferences.load();
+    if (!context.mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
@@ -2593,6 +2596,7 @@ Future<void> openBookDetail(
           bookId: item.id,
           initialTitle: item.title,
           initialCover: item.cover,
+          autoOpenReader: preferences.directReaderFor(entry),
         ),
       ),
     );

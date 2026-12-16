@@ -14,6 +14,7 @@ import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/pages/shuqi_detail_page.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -57,6 +58,7 @@ void main() {
     // scrolling past the 3D carousel; the default shelfList mode is asserted
     // explicitly in the four-mode test.
     setSingleChapterPrefs({'shelfLayout': 'list'});
+    BookOpenPreferences.instance.resetForTest();
     ShelfViewStore.instance.resetForTest();
     directory = await Directory.systemTemp.createTemp('fqapp-shelf-test-');
     Hive.init(directory.path);
@@ -1024,10 +1026,55 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets('关闭书架直读时离线缓存也不绕过详情页', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(false);
+      await tester.runAsync(
+        () => ShelfStore.instance.add(_item('offline-cached')),
+      );
+      final cache = MemoryChapterCache();
+      await cache.write(
+        bookId: 'offline-cached',
+        chapterId: '1',
+        title: '第一章',
+        text: '离线缓存正文',
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(
+          cache: cache,
+          connectivity: () async => (online: false, metered: false),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-book-book:offline-cached')),
+      );
+      for (
+        var attempt = 0;
+        attempt < 20 &&
+            find.byType(DetailPage, skipOffstage: false).evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+      final detailFinder = find.byType(DetailPage, skipOffstage: false);
+      expect(detailFinder, findsOneWidget);
+      expect(tester.widget<DetailPage>(detailFinder).autoOpenReader, isFalse);
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+    });
   });
 
   group('书架离线直读', () {
     testWidgets('导入章节的小说开启自动续读，普通书籍仍走原入口', (tester) async {
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(true);
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('101', title: '已导入的小说'));
         await LibraryStore.instance.mergeFanqie([
@@ -1060,6 +1107,209 @@ void main() {
         '202',
       );
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('关闭书架直读后导入的历史也不强制自动续读', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(false);
+      await tester.runAsync(() async {
+        await ShelfStore.instance.add(_item('imported-off', title: '导入记录'));
+        await LibraryStore.instance.mergeFanqie([
+          {
+            'id': 'imported-off',
+            'bookId': 'imported-off',
+            'kind': 'book',
+            'time': 100,
+            'chapterId': '202',
+            'episode': 1,
+            'fanqieImported': true,
+          },
+        ]);
+      });
+      await pumpReaderWidget(
+        tester,
+        _app(
+          cache: MemoryChapterCache(),
+          connectivity: () async => (online: false, metered: false),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-book-book:imported-off')),
+      );
+      for (
+        var attempt = 0;
+        attempt < 20 &&
+            find.byType(DetailPage, skipOffstage: false).evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      final detailFinder = find.byType(DetailPage, skipOffstage: false);
+      expect(detailFinder, findsOneWidget);
+      expect(tester.widget<DetailPage>(detailFinder).autoOpenReader, isFalse);
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+    });
+
+    testWidgets('关闭开关时书旗书架条目不绕过详情页直达续读', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(false);
+      final item = _item('34078', title: '书旗小说', source: 'shuqi');
+      await tester.runAsync(() => ShelfStore.instance.add(item));
+      final cache = MemoryChapterCache();
+      await cache.saveBook(
+        CachedBook(
+          id: 'shuqi:34078',
+          title: '书旗小说',
+          chapters: [Chapter(itemId: '2180322', title: '第一章', volumeName: '')],
+        ),
+      );
+      await cache.write(
+        bookId: 'shuqi:34078',
+        chapterId: '2180322',
+        title: '第一章',
+        text: '书旗缓存正文',
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(
+          cache: cache,
+          readerStore: MemoryReaderStore(
+            entry: {
+              'id': 'shuqi:34078',
+              'kind': 'book',
+              'chapterId': '2180322',
+              'episode': 0,
+            },
+          ),
+          connectivity: () async => (online: true, metered: false),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-book-shuqi/book:34078')),
+      );
+      for (
+        var attempt = 0;
+        attempt < 20 &&
+            find
+                .byType(ShuqiDetailPage, skipOffstage: false)
+                .evaluate()
+                .isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+      final detailFinder = find.byType(ShuqiDetailPage, skipOffstage: false);
+      expect(detailFinder, findsOneWidget);
+      expect(
+        tester.widget<ShuqiDetailPage>(detailFinder).autoOpenReader,
+        isFalse,
+      );
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+    });
+
+    testWidgets('开启开关时书旗书架条目命中缓存直接进入阅读器', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(true);
+      final item = _item('34079', title: '书旗续读', source: 'shuqi');
+      await tester.runAsync(() => ShelfStore.instance.add(item));
+      final cache = MemoryChapterCache();
+      await cache.saveBook(
+        CachedBook(
+          id: 'shuqi:34079',
+          title: '书旗续读',
+          chapters: [Chapter(itemId: '2180323', title: '第一章', volumeName: '')],
+        ),
+      );
+      await cache.write(
+        bookId: 'shuqi:34079',
+        chapterId: '2180323',
+        title: '第一章',
+        text: '书旗缓存正文',
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(
+          cache: cache,
+          readerStore: MemoryReaderStore(
+            entry: {
+              'id': 'shuqi:34079',
+              'kind': 'book',
+              'chapterId': '2180323',
+              'episode': 0,
+            },
+          ),
+          connectivity: () async => (online: true, metered: false),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-book-shuqi/book:34079')),
+      );
+      await pumpReaderAndSettle(tester);
+
+      expect(find.byType(ShuqiDetailPage, skipOffstage: false), findsNothing);
+      final reader = tester.widget<ReaderPage>(
+        find.byType(ReaderPage, skipOffstage: false),
+      );
+      expect(reader.title, '书旗续读');
+      expect(reader.startIndex, 0);
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+    });
+
+    testWidgets('开启开关且未命中缓存时书旗详情页请求自动续读', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(true);
+      await tester.runAsync(
+        () => ShelfStore.instance.add(
+          _item('34080', title: '书旗详情续读', source: 'shuqi'),
+        ),
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(
+          cache: MemoryChapterCache(),
+          connectivity: () async => (online: true, metered: false),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-book-shuqi/book:34080')),
+      );
+      for (
+        var attempt = 0;
+        attempt < 20 &&
+            find
+                .byType(ShuqiDetailPage, skipOffstage: false)
+                .evaluate()
+                .isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+
+      final detailFinder = find.byType(ShuqiDetailPage, skipOffstage: false);
+      expect(detailFinder, findsOneWidget);
+      expect(
+        tester.widget<ShuqiDetailPage>(detailFinder).autoOpenReader,
+        isTrue,
+      );
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('普通书籍默认直达阅读器，关掉书架开关后停在详情页', (tester) async {
@@ -1134,6 +1384,8 @@ void main() {
     });
 
     testWidgets('无网且本地有缓存时，点书直接进阅读器而不是详情页', (tester) async {
+      BookOpenPreferences.instance.resetForTest();
+      await BookOpenPreferences.instance.setShelfDirectReader(true);
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('offline-book', title: '离线直读的书'));
       });
@@ -1305,6 +1557,7 @@ MediaItem _item(
   String? title,
   String kind = 'book',
   String? seriesId,
+  String source = 'fanqie',
 }) => MediaItem(
   id: id,
   title: title ?? id,
@@ -1314,6 +1567,7 @@ MediaItem _item(
   ep: '120',
   kind: kind,
   seriesId: seriesId,
+  source: source,
 );
 
 /// A `ChapterCacheStore` whose catalogue scan the test controls, so the page's
