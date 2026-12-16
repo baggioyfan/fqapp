@@ -585,26 +585,33 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Widget _skeleton() => AppStyleTokens.of(context).isClassic
-      ? const ClassicHomeSkeleton()
-      : const HomeSkeleton();
+      ? const ClassicHomeSkeleton(
+          loadingStatus: '正在加载首页推荐…',
+          showLoadingStatus: true,
+        )
+      : const HomeSkeleton(loadingStatus: '正在加载首页推荐…', showLoadingStatus: true);
 
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
     final classic = AppStyleTokens.of(context).isClassic;
     if (state.error != null &&
         state.items.isEmpty &&
         _cellsOfCurrentTab(state).isEmpty) {
+      final category = state.tabIndex == 0
+          ? '推荐'
+          : ref.read(homeProvider.notifier).identityOf(state.tabIndex).name;
+      final message = '暂时无法加载$category，稍后再试一次。';
       return [
         SliverToBoxAdapter(
           child: classic
               ? ClassicHomeFeedError(
                   headline: '故事还在路上',
-                  message: '暂时无法加载推荐，稍后再试一次。',
+                  message: message,
                   detail: state.error!,
                   onRetry: _refresh,
                 )
               : HomeFeedError(
                   headline: '故事还在路上',
-                  message: '暂时无法加载推荐，稍后再试一次。',
+                  message: message,
                   detail: state.error!,
                   onRetry: _refresh,
                 ),

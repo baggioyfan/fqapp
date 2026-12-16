@@ -353,10 +353,10 @@ void main() {
     );
     expect(find.text('ready'), findsNothing);
     expect(attempts, 1);
-    // 成功路径不再整屏「转圈 + 文案」：本地数据就绪前只有首页骨架，等待
-    // 提示只留给失败路径（#318）。
+    // 保留首页骨架，同时明确提示本地数据初始化仍在进行。
     expect(find.text('正在读取本地数据…'), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('正在准备首页…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(HomeSkeleton), findsOneWidget);
     first.completeError(StateError('cannot open stored data'));
     await tester.pump();

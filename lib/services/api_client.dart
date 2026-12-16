@@ -1701,6 +1701,15 @@ class ApiClient {
     // 的 session 再传给 tab 接口会被上游拒掉（客户端表现为 SERVICE_ERROR）。所以
     // 已经知道 cell 的翻页直接打第二段。
     final cachedCellId = _seriesCellIds[tabType];
+    final strictSeriesFlow = _strictSeriesFlowTabs.contains(tabType);
+    if (offset > 0 &&
+        _seriesFlowTabs.contains(tabType) &&
+        strictSeriesFlow &&
+        (cachedCellId == null || cachedCellId.isEmpty)) {
+      // 听书翻页必须带首屏拿到的 cell_id 直接打第二段；没有它宁可报错，
+      // 也不能退回第一段把首屏内容当成下一页。
+      throw StateError('听书续页缺少 cell_id');
+    }
     if (offset > 0 &&
         cachedCellId != null &&
         cachedCellId.isNotEmpty &&
@@ -1710,6 +1719,7 @@ class ApiClient {
         cellId: cachedCellId,
         offset: offset,
         sessionId: sessionId,
+        strict: strictSeriesFlow,
       );
       if (flow != null) return flow;
     }
@@ -1732,6 +1742,7 @@ class ApiClient {
       final tabs = <HomeTabItem>[];
       var tabScoped = false;
       int? answeredTabType;
+      String? selectedCellId;
       final data = payload['data'];
       if (data is Map) {
         final tabItems = data['tab_item'];
@@ -1751,6 +1762,10 @@ class ApiClient {
             }
             selectedPayload = Map<String, dynamic>.from(raw);
             answeredTabType = rawType is num ? rawType.toInt() : tabType;
+            selectedCellId ??= _firstStringField(
+              selectedPayload,
+              'cell_id_str',
+            );
             final candidate = raw['next_offset'];
             if (candidate is num &&
                 candidate.toInt() > offset &&
@@ -1766,7 +1781,11 @@ class ApiClient {
       }
       final items = parseMediaItems(
         selectedPayload,
-        kind: tabType == 24 ? 'manju' : null,
+        kind: tabType == 24
+            ? 'manju'
+            : tabType == 5
+            ? 'audio'
+            : null,
       );
       final cells = parseHomeCells(selectedPayload);
       return (
@@ -1780,8 +1799,16 @@ class ApiClient {
           tabScoped: tabScoped,
         ),
         // 数字型 `cell_id` 在 JSON 里是 double，会被精度截断成上游认不出的值，
-        // 必须取 `cell_id_str`。
-        cellId: _firstStringField(payload, 'cell_id_str'),
+        // 必须取 `cell_id_str`。优先取被回答那个 tab 自己的 cell，避免分类表
+        // 里排在前面的别的 tab 把它的 cell_id 抢走；听书在响应明确回答别的
+        // 分类时不拿顶层 cell_id 兜底，其他频道保持原有兼容行为。
+        cellId:
+            selectedCellId ??
+            ((!tabScoped ||
+                    answeredTabType == tabType ||
+                    !_strictSeriesFlowTabs.contains(tabType))
+                ? _firstStringField(payload, 'cell_id_str')
+                : null),
       );
     });
     if (!_seriesFlowTabs.contains(tabType)) return tab.page;
@@ -1790,7 +1817,12 @@ class ApiClient {
       return tab.page;
     }
     final cellId = tab.cellId ?? _seriesCellIds[tabType];
-    if (cellId == null || cellId.isEmpty) return tab.page;
+    if (cellId == null || cellId.isEmpty) {
+      if (strictSeriesFlow) {
+        throw StateError('听书分类流没有 cell_id');
+      }
+      return tab.page;
+    }
     _seriesCellIds[tabType] = cellId;
     final flow = await _seriesFlowPage(
       tabType: tabType,
@@ -1799,17 +1831,22 @@ class ApiClient {
       // 第一段刚开的 session 一并带上：后端据此把第二段钉在同一台设备上
       // （上游否则回 101116）。
       sessionId: sessionId ?? tab.page.sessionId,
+      strict: strictSeriesFlow,
     );
     return flow ?? tab.page;
   }
 
-  /// 走官方第二段（`bookmall/cell/change`）拉视频流；任何失败都返回 null，
+  /// 走官方第二段（`bookmall/cell/change`）拉流。
+  ///
+  /// [strict] 为 true（听书）时失败直接抛出、空页也照实返回，由调用方决定
+  /// 报错或结束；否则保持短剧频道的可选增强语义：失败或空页返回 null，
   /// 由调用方退回第一段。
   Future<HomepagePage?> _seriesFlowPage({
     required int tabType,
     required String cellId,
     required int offset,
     String? sessionId,
+    bool strict = false,
   }) async {
     try {
       final url = _seriesFlowUrl(
@@ -1829,16 +1866,23 @@ class ApiClient {
           // metadata decide whether each item is a video, book, audio book,
           // manga or manju; forcing `video` here turns a book card into a
           // request for `/api/v1/videos/<book-id>`.
-          kind: tabType == 24 ? 'manju' : null,
+          kind: tabType == 24
+              ? 'manju'
+              : tabType == 5
+              ? 'audio'
+              : null,
         );
-        if (items.isEmpty) return null;
+        if (items.isEmpty && !strict) return null;
         final cells = parseHomeCells(payload);
         int? nextOffset;
         String? nextSessionId;
         final data = payload['data'];
         if (data is Map) {
           final candidate = data['next_offset'];
-          if (candidate is num && candidate.toInt() > offset) {
+          final hasMore = data['has_more'];
+          if (candidate is num &&
+              candidate.toInt() > offset &&
+              hasMore != false) {
             nextOffset = candidate.toInt();
           }
           final candidateSession = data['session_id'];
@@ -1858,6 +1902,10 @@ class ApiClient {
         );
       });
     } catch (error) {
+      if (strict) {
+        AppLog.w('series-feed', '第二段拉取失败: $error');
+        rethrow;
+      }
       // 第二段是可选增强：失败就退回第一段。但静默吞掉异常会让「为什么没生效」
       // 变成谜案，所以写进应用日志（设置 → 服务 → 日志 可见），不再只靠断言。
       AppLog.w('series-feed', '第二段拉取失败，已回退第一段: $error');
@@ -1870,16 +1918,25 @@ class ApiClient {
     required String cellId,
     required int offset,
     String? sessionId,
-  }) => _url('/api/v1/recommend/series-feed', {
-    'cell_id': cellId,
-    'tab_type': '$tabType',
-    'client_template': '2',
-    'client_req_type': '2',
-    'offset': '$offset',
-    // 首屏 ChangeFilter(2)，翻页 GetMore(1)：官方 `c.java` 的 q()/m() 两个分支。
-    'unlimited_selector_change_type': offset > 0 ? '1' : '2',
-    if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
-  });
+  }) {
+    final audio = tabType == 5;
+    return _url('/api/v1/recommend/series-feed', {
+      'cell_id': cellId,
+      'tab_type': '$tabType',
+      // 听书官方 HAR：client_template=12；短剧频道保持 2。
+      'client_template': audio ? '12' : '2',
+      'client_req_type': '2',
+      'offset': '$offset',
+      // 听书首屏和翻页都发 GetMore(1)；短剧首屏 ChangeFilter(2)、翻页 GetMore(1)
+      // （官方 `c.java` 的 q()/m() 两个分支）。
+      'unlimited_selector_change_type': audio ? '1' : (offset > 0 ? '1' : '2'),
+      // 官方听书 HAR 还带 change_type=0 / algo_type=167。当前 core 不转发这
+      // 两个参数；客户端先按 HAR 对齐，core 补齐后即可直达上游。
+      if (audio) 'change_type': '0',
+      if (audio) 'algo_type': '167',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+    });
+  }
 
   /// 服务端频道表（F08）：官方 `GET /reading/bookapi/bookmall/tab/v`
   /// 的 `data.tab_item`（`TabDataList.tabItem`）+ `data.tab_index`
@@ -2146,11 +2203,18 @@ String? _firstStringField(dynamic node, String key, [int depth = 0]) {
   return null;
 }
 
-/// 短剧 feed 里走官方第二段（`bookmall/cell/change`）的频道：推荐 16 / 看剧 8 / 漫剧 24。
+/// 短剧 feed 里走官方第二段（`bookmall/cell/change`）的频道：推荐 16 / 看剧 8 /
+/// 漫剧 24，以及听书 5（官方听书页同样由 `cell/change/v` 出卡片并翻页）。
 ///
 /// 推荐频道尤其需要第二段：第一段只回 2 张卡且没有翻页游标，第二段回 5 张并给出游标
 /// （实测 `series_title`/`video_data` 计数 2→5）。它的卡是模板卡（`show_type=407`），
 /// 标题/封面走 `series_title`/`series_cover` 而不是 `title`/`cover`，且精确的系列 id
 /// 在 `series_id_str`（数字型 `series_id` 已被上游截断）—— 这三处映射在
 /// `models/media_item.dart` 的 `MediaItem.fromRaw` 里处理。
-const _seriesFlowTabs = {8, 16, 24};
+const _seriesFlowTabs = {5, 8, 16, 24};
+
+/// 必须走第二段、且第二段失败不能退回第一段的频道：听书 5。
+///
+/// 听书首屏与续页的卡片都来自 `cell/change`；退回 `bookmall/tab` 只会拿到
+/// 没有卡片/首屏游标的内容，续页失败时更不能把首屏数据当下一页追加。
+const _strictSeriesFlowTabs = {5};

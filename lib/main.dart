@@ -822,8 +822,14 @@ class _AppBootstrapState extends State<AppBootstrap> {
                   // 推到目标出现为止（见 test/support/pump_until.dart 的
                   // pumpUntilFound）。
                   child: AppStyleTokens.of(context).isClassic
-                      ? const ClassicHomeSkeleton()
-                      : const HomeSkeleton(),
+                      ? const ClassicHomeSkeleton(
+                          loadingStatus: '正在准备首页…',
+                          showLoadingStatus: true,
+                        )
+                      : const HomeSkeleton(
+                          loadingStatus: '正在准备首页…',
+                          showLoadingStatus: true,
+                        ),
                 ),
               ],
             ),

@@ -9,7 +9,14 @@ import 'home_shelf.dart';
 /// 「白色区块 + 四行榜单」已经对不上真实版式：骨架屏价值在于让真卡片落位
 /// 时不跳，形状错了反而更跳。这里只留一行字条、一个分区头、两行三列的书封。
 class ClassicHomeSkeleton extends StatefulWidget {
-  const ClassicHomeSkeleton({super.key});
+  const ClassicHomeSkeleton({
+    super.key,
+    this.loadingStatus = '正在加载内容…',
+    this.showLoadingStatus = false,
+  });
+
+  final String loadingStatus;
+  final bool showLoadingStatus;
 
   @override
   State<ClassicHomeSkeleton> createState() => _ClassicHomeSkeletonState();
@@ -38,13 +45,40 @@ class _ClassicHomeSkeletonState extends State<ClassicHomeSkeleton>
   Widget build(BuildContext context) {
     // Respect the OS "remove animations" setting: no pulse, just the shapes.
     final animate = !MediaQuery.disableAnimationsOf(context);
-    final body = const Padding(
-      padding: EdgeInsets.only(top: 8),
+    final palette = HomePalette.of(context);
+    final body = Padding(
+      padding: const EdgeInsets.only(top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _ContinueSkeleton(),
-          Padding(
+          if (widget.showLoadingStatus)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 8, homeGutter, 4),
+              child: Semantics(
+                key: const ValueKey('home-loading-status'),
+                liveRegion: true,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.accentText,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      widget.loadingStatus,
+                      style: TextStyle(fontSize: 13, color: palette.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const _ContinueSkeleton(),
+          const Padding(
             padding: EdgeInsets.fromLTRB(
               homeGutter,
               homeSectionGap,
@@ -53,7 +87,7 @@ class _ClassicHomeSkeletonState extends State<ClassicHomeSkeleton>
             ),
             child: _Bar(width: 96, height: 18, radius: 4),
           ),
-          _GridSkeleton(),
+          const _GridSkeleton(),
         ],
       ),
     );

@@ -25,7 +25,7 @@ void main() {
   // 启动态骨架是无限脉动，等闸门放行只能有界推进，不能 pumpAndSettle；
   // 共享助手在 test/support/pump_until.dart，骨架相关用例沿用同一写法。
 
-  testWidgets('本地数据就绪前只有骨架，没有整屏等待提示', (tester) async {
+  testWidgets('本地数据就绪前显示骨架与首页加载提示', (tester) async {
     final pending = Completer<void>();
     await tester.pumpWidget(
       MaterialApp(
@@ -37,9 +37,10 @@ void main() {
     );
     await tester.pump();
 
-    // 等待文案与转圈都消失了，只剩骨架占住版式。
+    // 保留首页骨架，同时显示局部提示和加载动画。
     expect(find.text('正在读取本地数据…'), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('正在准备首页…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(HomeSkeleton), findsOneWidget);
     expect(find.text('ready'), findsNothing);
 
@@ -62,6 +63,7 @@ void main() {
 
     // 首页已经挂上来，等待反馈由页面内的骨架承担。
     expect(find.byType(HomePage), findsOneWidget);
+    expect(find.text('正在加载首页推荐…'), findsOneWidget);
     expect(find.text('正在启动本地服务...'), findsNothing);
     expect(find.text('启动失败'), findsNothing);
     expect(tester.takeException(), isNull);

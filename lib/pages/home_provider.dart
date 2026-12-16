@@ -877,6 +877,8 @@ class HomeNotifier extends Notifier<HomeState> {
     if (name == '全部') return _loadAllInitial();
 
     final kind = identity.kind;
+    if (kind == 'audio') return _loadAudioInitial(identity.tabType);
+
     final tabType = identity.tabType;
     // 搜索兜底的关键词：推荐流（`tab_type=2`）本身就是小说推荐，拿「推荐」
     // 去搜既不是有效书名也匹配不到搜索结果的 tab；用「小说」才能命中。
@@ -946,7 +948,44 @@ class HomeNotifier extends Notifier<HomeState> {
     return _initialFromSearch(searchName, kind, loaderFailure);
   }
 
-  /// 分类首页的搜索兜底（流不可用 / 回答的是别的分类时走这里）。
+  /// 听书首屏只走分类流（`tab_type=5` 的 `cell/change` / series-feed）。
+  ///
+  /// 请求失败、上游回答的是别的分类、或这一页没有可用卡片时直接抛错，由
+  /// `load()` 落成首屏错误态并给出重试入口；不再调用听书搜索接口兜底。
+  /// 续页由 [_loadAudioNext] 继续走同一分类流的 `next_offset` / `session_id`。
+  Future<_FetchedFeed> _loadAudioInitial(int? tabType) async {
+    if (tabType == null) {
+      throw StateError('听书分类没有可请求的分类流');
+    }
+    final page = await _fetchHomepage(tabType: tabType);
+    if (!_answersTab(page, tabType, 'audio')) {
+      throw StateError('响应不属于 tab_type=$tabType');
+    }
+    final items = _forceKind(page.items, 'audio');
+    if (items.isEmpty) {
+      AppLog.w(
+        'home',
+        '听书首屏分类流没有可用卡片（shows=${describeHomeCells(page.cells)}，'
+            'next=${page.nextOffset}）',
+      );
+      throw StateError('听书分类流未返回内容');
+    }
+    final nextOffset = page.nextOffset;
+    final canAdvance = nextOffset != null && nextOffset > 0;
+    return _FetchedFeed(
+      items: items,
+      cells: page.cells,
+      tabs: page.tabs,
+      nextOffset: canAdvance ? nextOffset : null,
+      sessionId: page.sessionId,
+      searchPage: 0,
+      recommendExhausted: !canAdvance,
+      hasMore: canAdvance,
+    );
+  }
+
+  /// 分类首页的搜索兜底（流不可用 / 回答的是别的分类时走这里；听书除外，
+  /// 见 [_loadAudioInitial]）。
   ///
   /// [loaderFailure] 是流那边失败的原因；搜索也拿不出东西时把错误透传出去，
   /// 而不是给一张谎报「暂无内容」的空页（流尾重试态靠它）。
@@ -958,15 +997,8 @@ class HomeNotifier extends Notifier<HomeState> {
     final search = await _searchByType(searchName);
     final items = _searchItems(search, searchName, kind);
     final progress = _searchProgress(search, searchName, items, offset: 0);
-    if (searchName == '听书') {
-      AppLog.d(
-        'home',
-        '听书搜索兜底 offset=0 items=${items.length} '
-            'next=${progress.nextOffset} hasMore=${progress.hasMore}',
-      );
-    }
-    final audioCursorAfterFailure = searchName == '听书' && progress.hasCursor;
-    if (items.isEmpty && loaderFailure != null && !audioCursorAfterFailure) {
+    final cursorAfterFailure = kind == 'manga' && progress.hasCursor;
+    if (items.isEmpty && loaderFailure != null && !cursorAfterFailure) {
       throw loaderFailure;
     }
     return _FetchedFeed(
@@ -1220,6 +1252,8 @@ class HomeNotifier extends Notifier<HomeState> {
     if (name == '全部') return _loadAllNext(feed);
 
     final kind = identity.kind;
+    if (kind == 'audio') return _loadAudioNext(feed);
+
     final searchName = identity.tabType == 2 ? '小说' : name;
     final tabType = identity.tabType;
     Object? loaderFailure;
@@ -1301,15 +1335,8 @@ class HomeNotifier extends Notifier<HomeState> {
       items,
       offset: searchOffset,
     );
-    if (searchName == '听书') {
-      AppLog.d(
-        'home',
-        '听书搜索兜底 offset=$searchOffset items=${items.length} '
-            'next=${progress.nextOffset} hasMore=${progress.hasMore}',
-      );
-    }
-    final audioCursorAfterFailure = searchName == '听书' && progress.hasCursor;
-    if (items.isEmpty && loaderFailure != null && !audioCursorAfterFailure) {
+    final cursorAfterFailure = kind == 'manga' && progress.hasCursor;
+    if (items.isEmpty && loaderFailure != null && !cursorAfterFailure) {
       throw loaderFailure;
     }
     return _FetchedFeed(
@@ -1324,6 +1351,42 @@ class HomeNotifier extends Notifier<HomeState> {
       searchCanAdvance: progress.hasCursor,
       recommendExhausted: true,
       hasMore: progress.hasMore,
+    );
+  }
+
+  /// 听书续页：继续走 `tab_type=5` 分类流，用 `next_offset` / `session_id`
+  /// 游标，不再调用听书搜索接口。
+  ///
+  /// 请求/归属失败时直接抛错：`loadMore()` 会保留已加载内容并落成流尾重试态，
+  /// `retryLoadMore()` 用同一个 `feed.offset` / `feed.sessionId` 重试，不会
+  /// 退回首屏数据。
+  Future<_FetchedFeed> _loadAudioNext(_TabFeed feed) async {
+    const tabType = 5;
+    final offset = feed.offset;
+    final page = await _fetchHomepage(
+      tabType: tabType,
+      offset: offset,
+      sessionId: feed.sessionId,
+    );
+    if (!_answersTab(page, tabType, 'audio')) {
+      throw StateError('响应不属于 tab_type=$tabType');
+    }
+    final items = _forceKind(page.items, 'audio');
+    final nextOffset = page.nextOffset;
+    final canAdvance = nextOffset != null && nextOffset > offset;
+    AppLog.d(
+      'home',
+      '听书续页 offset=$offset items=${items.length} '
+          'next=${canAdvance ? nextOffset : null} '
+          'session=${page.sessionId ?? feed.sessionId}',
+    );
+    return _FetchedFeed(
+      items: items,
+      nextOffset: canAdvance ? nextOffset : null,
+      sessionId: page.sessionId ?? feed.sessionId,
+      searchPage: feed.searchPage,
+      recommendExhausted: !canAdvance,
+      hasMore: canAdvance,
     );
   }
 
