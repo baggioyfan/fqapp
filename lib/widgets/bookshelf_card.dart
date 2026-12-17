@@ -49,7 +49,6 @@ class _ShelfCover extends StatelessWidget {
                 fallback: fallback,
                 width: width,
                 height: height,
-                decodeWidth: math.max(1, (width * 3).round()),
               ),
             ),
           ),

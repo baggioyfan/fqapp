@@ -160,6 +160,7 @@ class _Collection {
   final parts = <String>[];
   final pending = <Map<String, dynamic>>[];
   final pendingSummaries = <Map<String, dynamic>>[];
+  Future<void> _writeQueue = Future<void>.value();
   final books = <int, Set<String>>{};
   final folders = <String>{};
   final started = DateTime.now().toUtc().toIso8601String();
@@ -168,6 +169,9 @@ class _Collection {
   int pendingBytes = 0;
   int redactedFields = 0;
   String stopReason = '';
+  int _completedResponses = 0;
+  int _reservedResponses = 0;
+  bool _responseLimitNoted = false;
 
   Future<FanqieLibraryCapture> collect() async {
     try {
@@ -205,14 +209,73 @@ class _Collection {
         }
       }
       // Query exact identities instead of guessing progress timestamp paging.
+      // Bounded concurrency (4 in-flight batches) speeds up 5000+ book shelves
+      // without flooding upstream or breaking response caps.
+      final progressJobs = <({int type, List<String> ids})>[];
       for (final entry in books.entries.toList()) {
         final ids = entry.value.toList();
         for (var offset = 0; offset < ids.length; offset += 50) {
-          await _fetch(
-            'progress_batch',
+          progressJobs.add((
             type: entry.key,
             ids: ids.sublist(offset, (offset + 50).clamp(0, ids.length)),
-          );
+          ));
+        }
+      }
+      if (progressJobs.isNotEmpty) {
+        const maxConcurrent = 4;
+        var nextJob = 0;
+        var completedJobs = 0;
+        var completedBooks = 0;
+        final totalBooks = progressJobs.fold<int>(
+          0,
+          (total, job) => total + job.ids.length,
+        );
+        (Object, StackTrace)? failure;
+        var lastReported = 0;
+        progress('正在同步阅读进度（0/$totalBooks 本）');
+        Future<void> progressWorker() async {
+          while (failure == null) {
+            final idx = nextJob++;
+            if (idx >= progressJobs.length) return;
+            final job = progressJobs[idx];
+            try {
+              await _fetch(
+                'progress_batch',
+                type: job.type,
+                ids: job.ids,
+                notifyProgress: false,
+              );
+              completedJobs++;
+              completedBooks += job.ids.length;
+              final target =
+                  completedJobs == 1 || completedJobs == progressJobs.length
+                  ? completedBooks
+                  : completedBooks - (completedBooks % 500);
+              if (target > lastReported) {
+                lastReported = target;
+                progress('正在同步阅读进度（已处理 $completedBooks/$totalBooks 本）');
+              }
+            } on BackendRequestAborted catch (error, stack) {
+              failure ??= (error, stack);
+              return;
+            } on _CaptureLimit catch (error, stack) {
+              failure ??= (error, stack);
+              return;
+            } on _IdentityChanged catch (error, stack) {
+              failure ??= (error, stack);
+              return;
+            } on _CaptureStorage catch (error, stack) {
+              failure ??= (error, stack);
+              return;
+            }
+          }
+        }
+
+        await Future.wait([
+          for (var i = 0; i < maxConcurrent; i++) progressWorker(),
+        ]);
+        if (failure case (final error, final stack)) {
+          Error.throwWithStackTrace(error, stack);
         }
       }
       // Anonymous metadata can complete missing covers/names. No chapter text
@@ -256,6 +319,9 @@ class _Collection {
           sources.add(Map<String, dynamic>.from(source));
         }
       }
+      _completedResponses = sources
+          .where((source) => source['status'] != 'incomplete')
+          .length;
       final completed = {
         for (final source in sources)
           if (source['resource'] == 'book_detail' &&
@@ -278,6 +344,10 @@ class _Collection {
 
   Future<FanqieLibraryCapture> _finish({dynamic resumedFrom}) async {
     try {
+      // Wait for all serialized additions before the final flush. This also
+      // protects the summary-to-part mapping if a caller queued an add without
+      // awaiting it.
+      await _writeQueue;
       await _flush();
     } on _CaptureStorage {
       stopReason = '本机分卷保存失败；保留已保存的分卷，部分响应未落盘';
@@ -319,11 +389,35 @@ class _Collection {
     });
   }
 
-  void _check() {
+  void _reserveResponse() {
     if (request.isCancelled) throw BackendRequestAborted('已取消');
-    if (sources.length >= responseLimit) {
+    if (_completedResponses + _reservedResponses >= responseLimit) {
       throw _CaptureLimit('达到 $responseLimit 个响应上限；已保存分卷，可保留部分数据');
     }
+    _reservedResponses++;
+  }
+
+  void _releaseResponse({bool completed = false}) {
+    _reservedResponses--;
+    if (completed) _completedResponses++;
+  }
+
+  Future<void> _noteResponseLimit(
+    String resource, {
+    int type = 0,
+    int offset = 0,
+    String? folder,
+    required String note,
+  }) {
+    if (_responseLimitNoted) return Future<void>.value();
+    _responseLimitNoted = true;
+    return _noteIncomplete(
+      resource,
+      type: type,
+      offset: offset,
+      folder: folder,
+      note: note,
+    );
   }
 
   Future<void> _noteIncomplete(
@@ -341,7 +435,16 @@ class _Collection {
     'note': note,
   });
 
-  Future<void> _add(Map<String, dynamic> source) async {
+  Future<void> _add(Map<String, dynamic> source) {
+    final queued = _writeQueue.then((_) => _addNow(source));
+    _writeQueue = queued.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {},
+    );
+    return queued;
+  }
+
+  Future<void> _addNow(Map<String, dynamic> source) async {
     final size = utf8.encode(jsonEncode(source)).length;
     if (size > FanqieLibraryCapture.maxBytes - 128 * 1024) {
       throw _CaptureLimit('单个响应超过分卷大小上限；其他已保存的响应保留');
@@ -360,17 +463,54 @@ class _Collection {
   }
 
   Future<void> _fillMetadata(Set<String> ids, Set<String> completed) async {
-    var deferred = 0;
-    for (final id in ids) {
-      if (completed.contains(id)) continue;
-      if (sources.length >= responseLimit - 1) {
-        deferred++;
-        continue;
+    final remaining = <String>[
+      for (final id in ids)
+        if (!completed.contains(id)) id,
+    ];
+    final budget = (responseLimit - 1 - _completedResponses).clamp(
+      0,
+      remaining.length,
+    );
+    final toFetch = remaining.sublist(0, budget);
+    final deferred = remaining.length - budget;
+    if (toFetch.isNotEmpty) {
+      const maxConcurrent = 6;
+      var next = 0;
+      var completed = 0;
+      (Object, StackTrace)? failure;
+      progress('正在补充书籍信息（0/${toFetch.length} 本）');
+      Future<void> worker() async {
+        while (failure == null) {
+          final index = next++;
+          if (index >= toFetch.length) return;
+          try {
+            await _metadata(toFetch[index]);
+            completed++;
+            if (completed == 1 ||
+                completed == toFetch.length ||
+                completed % 10 == 0) {
+              progress('正在补充书籍信息（已完成 $completed/${toFetch.length} 本）');
+            }
+          } on BackendRequestAborted catch (error, stack) {
+            failure ??= (error, stack);
+            return;
+          } on _CaptureLimit catch (error, stack) {
+            failure ??= (error, stack);
+            return;
+          } on _CaptureStorage catch (error, stack) {
+            failure ??= (error, stack);
+            return;
+          }
+        }
       }
-      await _metadata(id);
+
+      await Future.wait([for (var i = 0; i < maxConcurrent; i++) worker()]);
+      if (failure case (final error, final stack)) {
+        Error.throwWithStackTrace(error, stack);
+      }
     }
     if (deferred > 0) {
-      await _noteIncomplete(
+      await _noteResponseLimit(
         'book_detail',
         note: '达到 $responseLimit 个响应上限，仍有 $deferred 本未补取书籍详情',
       );
@@ -502,6 +642,20 @@ class _Collection {
     }
   }
 
+  static String _resourceLabel(String resource) => switch (resource) {
+    'shelf_list' => '书架列表',
+    'shelf_info' => '书架详情',
+    'topping' => '置顶列表',
+    'tabs' => '书架分组',
+    'progress_list' => '阅读进度',
+    'progress_batch' => '阅读进度',
+    'history' => '阅读历史',
+    'folder_list' => '文件夹列表',
+    'folder_detail' => '文件夹内容',
+    'book_detail' => '书籍详情',
+    _ => '书架数据',
+  };
+
   Future<Map<String, dynamic>?> _fetch(
     String resource, {
     int type = 0,
@@ -509,8 +663,15 @@ class _Collection {
     List<String> ids = const [],
     String? folder,
     int? count,
+    String? progressMessage,
+    bool notifyProgress = true,
   }) async {
-    progress('正在采集 $resource，已保存 ${sources.length} 个响应');
+    if (notifyProgress) {
+      progress(
+        progressMessage ??
+            '正在同步${_resourceLabel(resource)}（已保存 ${sources.length} 条记录）',
+      );
+    }
     final source = <String, dynamic>{
       'resource': resource,
       'bookType': type,
@@ -520,8 +681,10 @@ class _Collection {
       'snapshotLimit': ?count,
       'receivedAt': DateTime.now().toUtc().toIso8601String(),
     };
+    var reserved = false;
     try {
-      _check();
+      _reserveResponse();
+      reserved = true;
       final result = await resourceLoader(
         cookie: cookie,
         resource: resource,
@@ -544,6 +707,7 @@ class _Collection {
           result['upstream_status'] == 200 &&
           payload is Map &&
           (payload['code'] == 0 || payload['code'] == '0');
+      if (request.isCancelled) throw BackendRequestAborted('已取消');
       await _add({
         ...source,
         'status': success ? 'received' : 'failed',
@@ -552,13 +716,20 @@ class _Collection {
         'payload': _clean(payload),
         if (!success) 'note': '接口未成功；保留响应供后续分析，未当成空书架',
       });
+      _releaseResponse(completed: true);
+      reserved = false;
       if (!success) return null;
       _identities(payload, type);
       return Map<String, dynamic>.from(payload);
     } on BackendRequestAborted {
       rethrow;
     } on _CaptureLimit catch (error) {
-      await _noteIncomplete(
+      // Capacity was not consumed; the incomplete marker records the stop.
+      if (reserved) {
+        _releaseResponse();
+        reserved = false;
+      }
+      await _noteResponseLimit(
         resource,
         type: type,
         offset: offset,
@@ -577,6 +748,8 @@ class _Collection {
         // Older bundled cores reject the optional count field. Retry without
         // it so capture stays compatible; the source is then left unverified.
         _shelfCountUnsupported = true;
+        _releaseResponse();
+        reserved = false;
         return _fetch(
           resource,
           type: type,
@@ -590,6 +763,10 @@ class _Collection {
         'status': 'failed',
         'note': '接口拒绝采集参数，未保存异常详情和请求凭证',
       });
+      if (reserved) {
+        _releaseResponse(completed: true);
+        reserved = false;
+      }
       return null;
     } on Exception {
       await _add({
@@ -597,7 +774,13 @@ class _Collection {
         'status': 'failed',
         'note': '读取失败或响应无效，未保存异常详情和请求凭证',
       });
+      if (reserved) {
+        _releaseResponse(completed: true);
+        reserved = false;
+      }
       return null;
+    } finally {
+      if (reserved) _releaseResponse();
     }
   }
 
@@ -636,7 +819,7 @@ class _Collection {
       }
       offset = next;
     }
-    _add({
+    await _add({
       'resource': resource,
       'bookType': type,
       'folderId': ?folder,
@@ -646,9 +829,10 @@ class _Collection {
   }
 
   Future<void> _metadata(String id) async {
-    _check();
-    progress('正在补充书籍详情，已保存 ${sources.length} 个响应');
+    var reserved = false;
     try {
+      _reserveResponse();
+      reserved = true;
       final payload = await metadataLoader(id);
       await _add({
         'resource': 'book_detail',
@@ -656,9 +840,15 @@ class _Collection {
         'status': 'received',
         'payload': _clean(payload),
       });
+      _releaseResponse(completed: true);
+      reserved = false;
     } on BackendRequestAborted {
       rethrow;
     } on _CaptureLimit {
+      if (reserved) {
+        _releaseResponse(completed: true);
+        reserved = false;
+      }
       rethrow;
     } on _CaptureStorage {
       rethrow;
@@ -669,6 +859,12 @@ class _Collection {
         'status': 'failed',
         'note': '详情未能获取，保留其他来源记录',
       });
+      if (reserved) {
+        _releaseResponse(completed: true);
+        reserved = false;
+      }
+    } finally {
+      if (reserved) _releaseResponse();
     }
   }
 

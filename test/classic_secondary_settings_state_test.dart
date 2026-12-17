@@ -205,7 +205,7 @@ void main() {
       );
       await tester.tap(find.text('采集详情与文件'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('响应数量不是书籍数量'), findsOneWidget);
+      expect(find.textContaining('失败 0 条记录'), findsOneWidget);
       expect(expandedFlag(tester), isTrue);
 
       for (final style in [
@@ -220,7 +220,7 @@ void main() {
           find.byKey(const ValueKey('fanqie-capture-details')),
         );
         expect(
-          find.textContaining('响应数量不是书籍数量'),
+          find.textContaining('失败 0 条记录'),
           findsOneWidget,
           reason: '采集详情在 ${style.name} 下必须保持展开',
         );

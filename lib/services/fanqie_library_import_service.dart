@@ -11,6 +11,32 @@ import 'backend_transport.dart';
 import 'library_store.dart';
 import 'shelf_store.dart';
 
+bool _resolveChapterInVolumes(
+  Map<String, dynamic> record,
+  List<List<Chapter>> volumes,
+) {
+  final chapterId = record['chapterId'];
+  if (chapterId == null) return false;
+  final chapterCount = volumes.fold<int>(
+    0,
+    (count, volume) => count + volume.length,
+  );
+  if (chapterCount == 0) return false;
+  var index = 0;
+  for (final volume in volumes) {
+    for (final chapter in volume) {
+      if (chapter.itemId == chapterId) {
+        record['episode'] = index;
+        record['progress'] = index / chapterCount;
+        record['ep'] = '第 ${index + 1} 章';
+        return true;
+      }
+      index++;
+    }
+  }
+  return false;
+}
+
 class FanqieImportPreview {
   final List<Map<String, dynamic>> records;
   final int matched;
@@ -71,8 +97,11 @@ class FanqieLibraryImportService {
       }
     } else {
       var totalBytes = 0;
-      for (final name in capture.parts.toSet()) {
+      final uniqueParts = capture.parts.toSet().toList(growable: false);
+      for (var i = 0; i < uniqueParts.length; i++) {
+        final name = uniqueParts[i];
         checkCancelled();
+        progress('正在读取备份分卷（${i + 1}/${uniqueParts.length}）');
         final bytes = await _files.invokeMethod<Uint8List>(
           'readFanqieCapturePart',
           {'name': name},
@@ -101,49 +130,77 @@ class FanqieLibraryImportService {
     if (records.length > 10000) throw const FormatException('小说超过 10000 本，未导入');
     var matched = 0;
     var unresolved = 0;
-    var done = 0;
-    final load = directoryLoader ?? ApiClient.instance.directoryChapters;
-    await ApiClient.instance.withCancellation(request, () async {
-      // 有界并发：最多 4 个目录请求同时在途，避免对一万本书一次性发起请求
-      // 风暴，同时比原来的串行快一个数量级。第一个请求失败（取消或超时）后
-      // 不再领取新书，等在途请求收尾再把错误抛给调用方。
-      const maxConcurrent = 4;
-      var next = 0;
-      (Object, StackTrace)? failure;
-      Future<void> worker() async {
-        while (failure == null) {
-          final index = next++;
-          if (index >= records.length) return;
-          try {
-            checkCancelled();
-            final record = records[index];
-            progress('解析小说 ${++done}/${records.length}，已匹配 $matched 个章节');
-            final chapterId = record['chapterId'];
-            if (chapterId == null) continue;
-            final chapters = (await load(
-              record['id'] as String,
-            )).expand((volume) => volume).toList();
-            if (resolveFanqieChapter(record, chapters)) {
-              matched++;
-            } else {
+    final withChapter = [
+      for (final record in records)
+        if (record['chapterId'] != null) record,
+    ];
+    checkCancelled();
+    if (withChapter.length > 200) {
+      // Stable chapter IDs are sufficient for the reader to restore progress
+      // when the current directory still contains the same chapter. Avoid
+      // downloading thousands of full directories before a large import can be
+      // confirmed; each book resolves its saved ID when opened.
+      unresolved = withChapter.length;
+      progress('已保留 ${withChapter.length} 本阅读进度，打开书籍时按章节记录定位');
+    } else {
+      final load = directoryLoader ?? ApiClient.instance.directoryChapters;
+      await ApiClient.instance.withCancellation(request, () async {
+        // Small imports retain immediate chapter previews, with at most eight
+        // directory requests in flight and no requests for books without progress.
+        const maxConcurrent = 8;
+        var next = 0;
+        var completed = 0;
+        var lastReported = -1;
+        (Object, StackTrace)? failure;
+        void reportProgress() {
+          final target = completed == 1 || completed == withChapter.length
+              ? completed
+              : completed - (completed % 10);
+          if (target <= lastReported) return;
+          lastReported = target;
+          progress(
+            '正在匹配阅读章节（已完成 $completed/${withChapter.length} 本，已匹配 $matched 本）',
+          );
+        }
+
+        if (withChapter.isNotEmpty) {
+          lastReported = 0;
+          progress('正在匹配阅读章节（已完成 0/${withChapter.length} 本）');
+        }
+        Future<void> worker() async {
+          while (failure == null) {
+            final index = next++;
+            if (index >= withChapter.length) return;
+            try {
+              checkCancelled();
+              final record = withChapter[index];
+              final volumes = await load(record['id'] as String);
+              if (_resolveChapterInVolumes(record, volumes)) {
+                matched++;
+              } else {
+                unresolved++;
+              }
+              completed++;
+              reportProgress();
+            } on BackendRequestAborted catch (error, stack) {
+              failure ??= (error, stack);
+              return;
+            } on Exception {
+              // Keep the stable chapter ID. The normal reader resolves it again
+              // against the current directory when this book is opened.
               unresolved++;
+              completed++;
+              reportProgress();
             }
-          } on BackendRequestAborted catch (error, stack) {
-            failure ??= (error, stack);
-            return;
-          } on Exception {
-            // Keep the stable chapter ID. The normal reader resolves it again
-            // against the current directory when this book is opened.
-            unresolved++;
           }
         }
-      }
 
-      await Future.wait([for (var i = 0; i < maxConcurrent; i++) worker()]);
-      if (failure case (final error, final stack)) {
-        Error.throwWithStackTrace(error, stack);
-      }
-    });
+        await Future.wait([for (var i = 0; i < maxConcurrent; i++) worker()]);
+        if (failure case (final error, final stack)) {
+          Error.throwWithStackTrace(error, stack);
+        }
+      });
+    }
     checkCancelled();
     return FanqieImportPreview(
       records,

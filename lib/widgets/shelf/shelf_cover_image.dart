@@ -205,9 +205,13 @@ class ShelfCoverImage extends StatelessWidget {
         imageUrl: value,
         fit: fit,
         memCacheWidth: decode,
-        fadeInDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 120),
+        // New grid cells enter the viewport continuously while scrolling.
+        // A fade on every cache miss reads as a flash and keeps compositing
+        // work on the scroll path; paint the cached result as soon as ready.
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        placeholderFadeInDuration: Duration.zero,
+        useOldImageOnUrlChange: true,
         placeholder: (_, _) => placeholder,
         errorWidget: (_, _, _) => placeholder,
       );

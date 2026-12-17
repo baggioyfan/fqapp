@@ -540,10 +540,10 @@ class LibraryStore implements ReaderStore {
     final guard = ReadingDataWriteGuard(this);
     return _serializeResult(() async {
       if (!guard.canWriteHistory) throw StateError('历史已清理，请重新导入');
-      var changed = 0;
+      final writes = <String, Map<String, dynamic>>{};
       for (final incoming in records) {
         final id = incoming['id'] as String;
-        final previous = _historyRecord(_histBox.get(id), id: id);
+        final previous = _historyRecord(writes[id] ?? _histBox.get(id), id: id);
         if (previous != null && previous['kind'] != 'book') continue;
         final next = <String, dynamic>{...?previous};
         final hasPosition =
@@ -583,12 +583,14 @@ class LibraryStore implements ReaderStore {
         }
         final clean = _historyRecord(next, id: id);
         if (clean == null) continue;
-        await _histBox.put(id, clean);
-        changed++;
+        writes[id] = clean;
       }
-      _localHistoryCount = null;
-      await _histBox.flush();
-      return changed;
+      if (writes.isNotEmpty) {
+        await _histBox.putAll(writes);
+        _localHistoryCount = null;
+        await _histBox.flush();
+      }
+      return writes.length;
     });
   }
 

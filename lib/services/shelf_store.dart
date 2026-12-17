@@ -398,42 +398,49 @@ class ShelfStore {
   Future<int> mergeFanqie(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
-    var changed = 0;
-    try {
-      for (final record in records) {
-        final key = keyOf(record.item);
-        final old = box.get(key);
-        final next = _recordOf(record.item, record.addedAt);
-        if (old is Map) {
-          next['addedAt'] = old['addedAt'];
-          final edited = _editedFields(old);
-          for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
-            if (edited.contains(field)) {
-              final value = old[field];
-              if (value is String) next[field] = value;
-              continue;
-            }
-            final nextVal = next[field];
-            final oldVal = old[field];
-            final nextMissing =
-                nextVal == '' || (field == 'title' && nextVal == '未知作品');
-            final oldUsable =
-                oldVal is String &&
-                oldVal.isNotEmpty &&
-                (field != 'title' || oldVal != '未知作品');
-            if (nextMissing && oldUsable) {
-              next[field] = oldVal;
+    final writes = <String, dynamic>{};
+    for (final record in records) {
+      final key = keyOf(record.item);
+      final old = writes[key] ?? box.get(key);
+      final next = _recordOf(record.item, record.addedAt);
+      if (old is Map) {
+        next['addedAt'] = old['addedAt'];
+        final edited = _editedFields(old);
+        if (edited.isNotEmpty) {
+          next['editedFields'] = edited.toList()..sort();
+          for (final field in edited) {
+            if (old.containsKey(field)) {
+              next[field] = old[field];
+            } else {
+              next.remove(field);
             }
           }
         }
-        await box.put(key, next);
-        changed++;
+        for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
+          if (edited.contains(field)) continue;
+          final nextVal = next[field];
+          final oldVal = old[field];
+          final nextMissing =
+              nextVal == '' || (field == 'title' && nextVal == '未知作品');
+          final oldUsable =
+              oldVal is String &&
+              oldVal.isNotEmpty &&
+              (field != 'title' || oldVal != '未知作品');
+          if (nextMissing && oldUsable) {
+            next[field] = oldVal;
+          }
+        }
       }
+      writes[key] = next;
+    }
+    if (writes.isEmpty) return 0;
+    try {
+      await box.putAll(writes);
       await box.flush();
     } finally {
       _revision.value++;
     }
-    return changed;
+    return writes.length;
   }
 
   /// Backfills missing title/cover/author on an existing shelf record (for

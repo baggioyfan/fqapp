@@ -472,7 +472,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                       '加入书架': parsed.shelfCount,
                       '加入历史': parsed.records.length,
                       '章节已定位': parsed.matched,
-                      '待重试': parsed.unresolved,
+                      '待打开时定位': parsed.unresolved,
                     },
                   ),
                   const SizedBox(height: 14),
@@ -481,7 +481,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                     style: muted.copyWith(fontSize: 13),
                   ),
                   const SizedBox(height: 8),
-                  Text('未取得章节的作品从头开始；已定位的作品从对应章节开头续读。', style: subtle),
+                  Text('有阅读章节记录的作品会在打开时按章节记录定位；没有章节记录的作品从头开始。', style: subtle),
                   if (!classic) const SizedBox(height: 16),
                 ],
               ),
@@ -640,7 +640,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
             error: coverage.incomplete,
           ),
         Text(
-          '已保存 ${capture.parts.length} 个分卷，失败 ${capture.failed} 个响应。'
+          '已保存 ${capture.parts.length} 个分卷，失败 ${capture.failed} 条记录。'
           '响应数量不是书籍数量。',
           style: muted.copyWith(fontSize: 12),
         ),
@@ -723,7 +723,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
         : record['title'] as String;
     final chapter =
         record['ep'] as String? ??
-        (record['chapterId'] == null ? '未取得阅读章节' : '打开时重新匹配章节');
+        (record['chapterId'] == null ? '未取得阅读章节' : '打开时按章节记录定位');
     final subtitle = '${inShelf ? '书架 + 历史 · ' : '仅历史 · '}$chapter';
     if (classic) {
       return ListTile(
@@ -816,7 +816,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       'shelf_info': '书架完整信息',
       'history': '阅读历史',
       'progress_list': '进度列表',
-      'progress_batch': '按作品查询进度',
+      'progress_batch': '阅读进度补全',
       'folder_list': '文件夹列表',
       'folder_detail': '文件夹内容',
       'topping': '置顶信息',

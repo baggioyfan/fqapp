@@ -161,6 +161,10 @@ void main() {
     );
     expect(identical(image.cacheManager, PosterCache.instance), isTrue);
     expect(image.memCacheWidth, shelfCoverDecodeWidth(120, 1));
+    expect(image.fadeInDuration, Duration.zero);
+    expect(image.fadeOutDuration, Duration.zero);
+    expect(image.placeholderFadeInDuration, Duration.zero);
+    expect(image.useOldImageOnUrlChange, isTrue);
     final context = tester.element(find.byType(CachedNetworkImage));
     expect(
       image.placeholder!(context, image.imageUrl),
@@ -170,6 +174,25 @@ void main() {
       image.errorWidget!(context, image.imageUrl, Object()),
       isA<ShelfCoverFallback>(),
     );
+  });
+
+  testWidgets('远程封面按设备像素比解码', (tester) async {
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: 'https://img/cover.jpg'),
+          width: 120,
+          height: 160,
+        ),
+      ),
+    );
+
+    final image = tester.widget<CachedNetworkImage>(
+      find.byType(CachedNetworkImage),
+    );
+    expect(image.memCacheWidth, shelfCoverDecodeWidth(120, 2.5));
   });
 
   testWidgets('调用方 fallback 同时用于占位与错误', (tester) async {
