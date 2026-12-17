@@ -406,9 +406,23 @@ class ShelfStore {
         final next = _recordOf(record.item, record.addedAt);
         if (old is Map) {
           next['addedAt'] = old['addedAt'];
+          final edited = _editedFields(old);
           for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
-            if (next[field] == '' && old[field] is String) {
-              next[field] = old[field];
+            if (edited.contains(field)) {
+              final value = old[field];
+              if (value is String) next[field] = value;
+              continue;
+            }
+            final nextVal = next[field];
+            final oldVal = old[field];
+            final nextMissing =
+                nextVal == '' || (field == 'title' && nextVal == '未知作品');
+            final oldUsable =
+                oldVal is String &&
+                oldVal.isNotEmpty &&
+                (field != 'title' || oldVal != '未知作品');
+            if (nextMissing && oldUsable) {
+              next[field] = oldVal;
             }
           }
         }
@@ -420,6 +434,56 @@ class ShelfStore {
       _revision.value++;
     }
     return changed;
+  }
+
+  /// Backfills missing title/cover/author on an existing shelf record (for
+  /// example, books imported without detail metadata) without overwriting
+  /// user-edited fields or already-populated real values.
+  Future<bool> backfillMetadata(
+    MediaItem item, {
+    String? title,
+    String? cover,
+    String? author,
+  }) async {
+    final box = _openBox;
+    if (box == null) return false;
+    final key = keyOf(item);
+    final old = box.get(key);
+    if (old is! Map) return false;
+    final edited = _editedFields(old);
+    final next = Map<String, dynamic>.from(old);
+    var changed = false;
+
+    void maybeFill(String field, String? incoming) {
+      if (edited.contains(field)) return;
+      final value = incoming?.trim() ?? '';
+      if (value.isEmpty || (field == 'title' && value == '未知作品')) return;
+      final current = next[field]?.toString().trim() ?? '';
+      final missing =
+          current.isEmpty || (field == 'title' && current == '未知作品');
+      if (!missing) return;
+      next[field] = value;
+      changed = true;
+    }
+
+    maybeFill('title', title);
+    maybeFill('cover', cover);
+    maybeFill('author', author);
+    if (!changed) return false;
+    await box.put(key, next);
+    _revision.value++;
+    return true;
+  }
+
+  static Set<String> _editedFields(Map<dynamic, dynamic> raw) {
+    final value = raw['editedFields'];
+    if (value is Iterable) {
+      return {
+        for (final field in value)
+          if (field is String && field.isNotEmpty) field,
+      };
+    }
+    return const <String>{};
   }
 
   static Map<String, dynamic> _recordOf(MediaItem item, DateTime addedAt) => {

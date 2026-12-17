@@ -596,6 +596,18 @@ class _DetailPageState extends State<DetailPage> {
     unawaited(_loadCachedChapterIds(generation));
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
+    if (nextBook != null &&
+        ShelfStore.instance.isReady &&
+        ShelfStore.instance.containsItem(widget.item)) {
+      unawaited(
+        ShelfStore.instance.backfillMetadata(
+          widget.item,
+          title: nextBook.title,
+          cover: nextBook.cover,
+          author: nextBook.author.name,
+        ),
+      );
+    }
 
     await _applyExtras(extrasFuture, generation);
     if (!mounted || generation != _loadGeneration) return;
