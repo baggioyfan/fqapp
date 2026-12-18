@@ -270,6 +270,35 @@ void main() {
     );
   }
 
+  test(
+    'API downloads skip the legacy text fallback and keep the real error',
+    () async {
+      final paths = <String>[];
+      final api = ApiClient(
+        baseUrl: 'http://backend.test',
+        client: MockClient((request) async {
+          paths.add(request.url.path);
+          return _json({
+            'code': 500,
+            'message': 'upstream unavailable',
+          }, status: 500);
+        }),
+      );
+      await expectLater(
+        api.chapterContent('chapter', allowPlainTextFallback: false),
+        throwsA(
+          isA<ApiException>().having(
+            (error) => error.message,
+            'message',
+            'upstream unavailable',
+          ),
+        ),
+      );
+      // The empty legacy route must never be attempted for a download.
+      expect(paths, ['/api/v1/chapters/chapter/novel']);
+    },
+  );
+
   test('API image-only chapters do not fall back to the text source', () async {
     var count = 0;
     final api = ApiClient(

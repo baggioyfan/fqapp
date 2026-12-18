@@ -21,6 +21,7 @@ import '../services/book_open_preferences.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
+import '../services/chapter_download_source.dart';
 import '../services/connectivity_status.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
@@ -2173,9 +2174,9 @@ class _DetailPageState extends State<DetailPage> {
           cover: widget.item.cover,
           chapters: _allChapters,
         ),
-        loader:
-            widget.chapterLoader ??
-            (chapter) => ApiClient.instance.contentText(chapter.itemId),
+        // Same illustrated source as the reader, never the legacy plain-text
+        // route; see [loadChapterForDownload].
+        loader: widget.chapterLoader ?? loadChapterForDownload,
         startIndex: startIndex,
         count: count,
       ),

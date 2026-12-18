@@ -23,6 +23,7 @@ import '../models/media_item.dart';
 import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/chapter_download_source.dart';
 import '../services/library_store.dart';
 import '../services/shuqi_reader_source.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
@@ -229,8 +230,9 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     if (!isActive()) throw StateError('导出已取消');
     if (cachedBody != null) return cachedBody;
     if (shuqiId == null) {
-      return (widget.exportChapterLoader ??
-          (chapter) => ApiClient.instance.contentText(chapter.itemId))(chapter);
+      final loader = widget.exportChapterLoader;
+      if (loader != null) return loader(chapter);
+      return loadChapterForDownload(chapter);
     }
     return loadShuqiChapter(
       shuqiId,
