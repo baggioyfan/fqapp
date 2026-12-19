@@ -21,8 +21,8 @@ class SearchAuthorTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final tokens = AppStyleTokens.of(context);
-    final radius = tokens.isArchive ? 14.0 : tokens.panelRadius.toDouble();
-    final accent = HomePalette.accentOf(context);
+    final radius = tokens.panelRadius.toDouble();
+    final accent = HomePalette.accent;
     final work = author.representativeWorkTitle;
     final semanticsLabel = [
       '作者 ${author.name}',

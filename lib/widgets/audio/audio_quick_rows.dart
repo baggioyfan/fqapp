@@ -1,7 +1,6 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 
 /// 播放设置面板顶部的三列快捷卡：语速 / 定时 / 音色。
@@ -42,12 +41,7 @@ class AudioQuickRows extends StatelessWidget {
   });
 
   static double cardRadiusOf(BuildContext context, HomePalette palette) {
-    if (palette.custom != null) {
-      return HomePalette.panelRadiusOf(context).clamp(8.0, 16.0);
-    }
-    if (palette.isArchive && AppUiScope.isAvailable(context)) {
-      return 8.0;
-    }
+    // fork 只保留经典界面，快捷卡沿用经典面板圆角。
     return 14.0;
   }
 
@@ -131,7 +125,7 @@ class _QuickTile extends StatelessWidget {
     final baseCard = homeSheetCardColor(palette);
     final fill = active && !palette.eink
         ? Color.alphaBlend(
-            palette.accentFill.withValues(alpha: palette.dark ? 0.14 : 0.08),
+            palette.accentText.withValues(alpha: palette.dark ? 0.14 : 0.08),
             baseCard,
           )
         : baseCard;

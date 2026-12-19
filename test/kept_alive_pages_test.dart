@@ -148,7 +148,7 @@ void main() {
           builder: (context, value, child) => LazyIndexedStack(
             index: value,
             children: const [
-              LibraryPage(),
+              LibraryPage(shellIndex: 0),
               SizedBox.expand(child: Text('其他页面')),
             ],
           ),

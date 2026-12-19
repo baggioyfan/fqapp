@@ -546,7 +546,15 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   /// 一次扫描得到「已缓存」来源筛选需要的源限定键。扫描失败保持未完成，
   /// 页面显示「离线缓存暂不可用」，绝不把未扫描当成「没缓存」。
-  Future<void> _scanCache() async {
+  Future<void> _scanCache() {
+    final pending = _cacheScan;
+    if (pending != null) return pending;
+    final scan = _runCacheScan().whenComplete(() => _cacheScan = null);
+    _cacheScan = scan;
+    return scan;
+  }
+
+  Future<void> _runCacheScan() async {
     if (mounted && _cacheScanFailed) {
       setState(() => _cacheScanFailed = false);
     }

@@ -52,6 +52,9 @@ class ShuqiDetailPage extends StatefulWidget {
   /// 用例注内存实现，避免在测试进程里打开需要平台密钥的 Hive box。
   final ChapterCache? chapterCache;
 
+  /// 点击书架条目是否在详情与目录加载完成后直接替换路由进入阅读器。
+  final bool autoOpenReader;
+
   /// 历史读写。留空走 `LibraryStore.instance`；用例注内存实现。
   final ReaderStore? readerStore;
   final ChapterTextLoader? chapterLoader;
@@ -66,6 +69,7 @@ class ShuqiDetailPage extends StatefulWidget {
     this.readerStore,
     this.chapterLoader,
     this.chapterCache,
+    this.autoOpenReader = false,
   });
 
   @override
@@ -77,6 +81,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
   ShuqiToc? _toc;
   bool _loading = true;
   String? _error;
+  bool _autoOpened = false;
 
   /// 目录的加载/错误状态独立于详情：目录失败时详情照常展示。
   bool _tocLoading = true;
@@ -146,6 +151,16 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     });
     // 详情与目录互不依赖，并行发出：目录首次可能是一次整本 H5 页。
     await Future.wait([_loadBook(), _loadToc(), _loadHistory()]);
+    _maybeAutoOpenReader();
+  }
+
+  void _maybeAutoOpenReader() {
+    if (!mounted || !widget.autoOpenReader || _autoOpened) return;
+    final book = _book;
+    final toc = _toc;
+    if (book == null || toc == null || toc.chapters.isEmpty) return;
+    _autoOpened = true;
+    unawaited(_openChapter(_resumeIndex ?? 0, replace: true));
   }
 
   Future<void> _loadHistory() async {
@@ -214,33 +229,35 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     }
   }
 
-  Future<void> _openChapter(int index) async {
+  Future<void> _openChapter(int index, {bool replace = false}) async {
     final book = _book;
     final toc = _toc;
     if (book == null || toc == null || toc.chapters.isEmpty) return;
     final start = index < 0 ? 0 : (index >= toc.chapters.length ? 0 : index);
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderPage(
-          bookId: shuqiReaderId(widget.bookId),
-          title: book.name,
-          cover: book.coverUrl,
-          shelfItem: book.toMediaItem(),
-          chapters: toc.toReaderChapters(),
-          startIndex: start,
-          localOnly: true,
-          // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
-          // 历史以 `shuqi:` 作用域写进本机，与番茄同名 id 不冲突；阅读时长
-          // 由统计侧按来源排除，不计入番茄的时长表。
-          readerStore: _readerStore,
-          chapterCache: widget.chapterCache,
-          chapterLoader:
-              widget.chapterLoader ??
-              (chapter) => loadShuqiChapter(widget.bookId, chapter),
-        ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => ReaderPage(
+        bookId: shuqiReaderId(widget.bookId),
+        title: book.name,
+        cover: book.coverUrl,
+        shelfItem: book.toMediaItem(),
+        chapters: toc.toReaderChapters(),
+        startIndex: start,
+        localOnly: true,
+        // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
+        // 历史以 `shuqi:` 作用域写进本机，与番茄同名 id 不冲突；阅读时长
+        // 由统计侧按来源排除，不计入番茄的时长表。
+        readerStore: _readerStore,
+        chapterCache: widget.chapterCache,
+        chapterLoader:
+            widget.chapterLoader ??
+            (chapter) => loadShuqiChapter(widget.bookId, chapter),
       ),
     );
+    if (replace) {
+      await Navigator.pushReplacement(context, route);
+      return;
+    }
+    await Navigator.push(context, route);
     if (mounted) await _loadHistory();
   }
 

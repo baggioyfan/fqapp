@@ -26,6 +26,8 @@ import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/services/shell_visibility.dart';
+import 'package:fqapp/widgets/shelf/book_collection_tiles.dart';
 import 'package:fqapp/widgets/home/home_reading_row.dart';
 import 'package:fqapp/widgets/lazy_indexed_stack.dart';
 import 'package:fqapp/widgets/wenku/wenku_reveal.dart';
@@ -1695,6 +1697,7 @@ void main() {
       await tester.pumpWidget(
         _app(
           cache: cache,
+          readerStore: MemoryReaderStore(),
           connectivity: () async => (online: false, metered: false),
         ),
       );
@@ -1717,6 +1720,7 @@ void main() {
       await tester.pumpWidget(
         _app(
           cache: MemoryChapterCache(),
+          readerStore: MemoryReaderStore(),
           connectivity: () async => (online: false, metered: false),
         ),
       );
@@ -1876,26 +1880,6 @@ class _ScanCache extends ChapterCacheStore {
 
   @override
   Future<CachedBook?> savedCatalogue(String bookId) async => null;
-}
-
-class _DelayedOpenCache extends MemoryChapterCache {
-  final pending = Completer<CachedBook?>();
-  int lookups = 0;
-
-  @override
-  Future<CachedBook?> cachedBook(String bookId) {
-    lookups++;
-    return pending.future;
-  }
-}
-
-class _OpenRouteCounter extends NavigatorObserver {
-  int pushes = 0;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (previousRoute != null) pushes++;
-  }
 }
 
 const _testCoverPng =

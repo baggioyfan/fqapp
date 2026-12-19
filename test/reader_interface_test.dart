@@ -66,7 +66,7 @@ void main() {
         await _captureFooter(tester, '$kind-idle', pager());
         expect(tester.getRect(_surface).height, 640);
         expect(pager().layout.spec.pageHeight, 640);
-        expect(pager().layout.spec.paddingBottom, 0);
+        expect(pager().layout.spec.verticalPadding, 0);
 
         final idleViewport = tester.getRect(_surface);
         await tester.tapAt(Offset(330, idleViewport.center.dy));
@@ -251,7 +251,11 @@ void main() {
       await pumpReaderAndSettle(tester);
       final restarted = tester.widget<ReaderPagedView>(pagerFinder);
       expect(restarted.layout.spec.pageHeight, 608);
-      expect(restarted.layout.pages[restarted.pageIndex].start, nextTarget);
+      // fork 的分页在重排后按文本偏移落回覆盖该位置的页，而不是把该行顶到
+      // 页首：起始偏移可以略早于 nextTarget，但目标位置必须仍在当前页内。
+      final restartedPage = restarted.layout.pages[restarted.pageIndex];
+      expect(restartedPage.start, lessThanOrEqualTo(nextTarget));
+      expect(nextTarget, lessThanOrEqualTo(restartedPage.end));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -765,7 +769,7 @@ Future<void> _captureFooter(
           'pages': pager.layout.pages.length,
           'pageIndex': pager.pageIndex,
           'pageStart': pager.layout.pages[pager.pageIndex].start,
-          'paddingBottom': pager.layout.spec.paddingBottom,
+          'paddingBottom': pager.layout.spec.verticalPadding,
           'font': 'Microsoft YaHei (injected test font)',
           'capture':
               'Flutter widget-engine render on Windows; not an eink device',

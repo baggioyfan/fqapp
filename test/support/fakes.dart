@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show Size;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -10,6 +10,34 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/native_player.dart';
+
+/// 挂起阅读器（或宿主页面）并等待异步配置。
+///
+/// fork 的 ReaderPage 不依赖上游的端口配置预热，直接挂树即可。
+Future<void> pumpReaderWidget(WidgetTester tester, Widget widget) async {
+  await tester.pumpWidget(widget);
+}
+
+/// 反复泵帧直到没有待处理帧；与上游同名 helper 行为一致，但跳过
+/// 上游专属的阅读配置持久化收尾。
+Future<int> pumpReaderAndSettle(
+  WidgetTester tester, [
+  Duration duration = const Duration(milliseconds: 100),
+  EnginePhase phase = EnginePhase.sendSemanticsUpdate,
+  Duration timeout = const Duration(minutes: 10),
+]) => TestAsyncUtils.guard<int>(() async {
+  final endTime = tester.binding.clock.fromNowBy(timeout);
+  var count = 0;
+  do {
+    if (tester.binding.clock.now().isAfter(endTime)) {
+      throw FlutterError('pumpReaderAndSettle timed out');
+    }
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump(duration, phase);
+    count++;
+  } while (tester.binding.hasScheduledFrame);
+  return count;
+});
 
 /// Fixtures that assert the legacy single-chapter list explicitly opt into
 /// direct switching. Joined-reader tests use normal preferences and defaults.

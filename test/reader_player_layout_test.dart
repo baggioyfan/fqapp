@@ -4,8 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/services/reader_config_values.dart';
-import 'package:fqapp/widgets/reader/reader_configurable_tips.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 
@@ -32,7 +30,6 @@ void main() {
     double scale = 1,
     bool reducedMotion = false,
     bool statusBar = false,
-    bool customFooter = false,
     bool controlsVisible = false,
     bool highlightOnScreen = true,
     VoidCallback? onReturnOriginalProgress,
@@ -57,20 +54,7 @@ void main() {
                 onListenFromPage: onListenFromPage,
                 preset: preset,
                 controlsVisible: controlsVisible,
-                footerBuilder: customFooter
-                    ? (player) => ReaderConfigurableTips(
-                        style: const ReaderConfigValues({'footerMode': 1}),
-                        header: false,
-                        preset: preset,
-                        status: ReaderDeviceStatus(time: DateTime(2026)),
-                        bookTitle: 'Book',
-                        chapterTitle: 'Chapter',
-                        progress: .42,
-                        chapterIndex: 0,
-                        chapterCount: 20,
-                        playerControl: player,
-                      )
-                    : statusBar
+                footerBuilder: statusBar
                     ? (player) => ReaderStatusBar(
                         preset: preset,
                         playerControl: player,
@@ -126,14 +110,14 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final customFooter in [false, true]) {
+  for (final _ in const [false]) {
     testWidgets(
-      '${customFooter ? 'custom hidden' : 'hidden'} footer reclaims space and keeps playback outside text',
+      'hidden footer reclaims space and keeps playback outside text',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(360, 640));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         ListeningSession.instance.clear();
-        await mount(tester, customFooter: customFooter);
+        await mount(tester);
         final noSession = tester.getRect(find.byKey(const ValueKey('body')));
         expect(noSession.bottom, 616); // 640 less the 24dp safe inset.
         expect(find.byKey(const ValueKey('reader-player-slot')), findsNothing);
@@ -163,11 +147,11 @@ void main() {
         await tester.pump(const Duration(seconds: 5));
         await tester.pump(const Duration(milliseconds: 350));
         expectSeparatePlayer();
-        await mount(tester, customFooter: customFooter, controlsVisible: true);
+        await mount(tester, controlsVisible: true);
         await tester.pump(const Duration(milliseconds: 350));
         expect(find.byType(ReaderPlayerPill), findsNothing);
         expect(tester.getRect(find.byKey(const ValueKey('body'))), playing);
-        await mount(tester, customFooter: customFooter);
+        await mount(tester);
         await tester.pump(const Duration(milliseconds: 350));
         expectSeparatePlayer();
         ListeningSession.instance.clear();
