@@ -7,6 +7,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/eink_refresh.dart';
@@ -524,6 +525,32 @@ void main() {
       expect(find.text('评论加载失败'), findsNothing);
     });
 
+    testWidgets('failed load shows real error and retry recovers', (
+      tester,
+    ) async {
+      var calls = 0;
+      await pumpSheet(
+        tester,
+        load: (paragraph, _) async {
+          calls++;
+          if (calls == 1) {
+            throw const ApiException('未知异常', upstreamCode: 110001);
+          }
+          return const BookCommentPage(
+            comments: [BookComment(id: 'ok', text: '重试恢复的段评')],
+            totalCount: 1,
+          );
+        },
+      );
+      expect(find.text('评论加载失败'), findsOneWidget);
+      expect(find.text('未知异常（错误码 110001）'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(find.text('重试恢复的段评'), findsOneWidget);
+      expect(find.text('评论加载失败'), findsNothing);
+    });
+
     testWidgets('pages in more comments as the list reaches the bottom', (
       tester,
     ) async {
@@ -720,6 +747,55 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ReaderIdeasSheet), findsNothing);
       expect(find.byType(ReaderPage), findsOneWidget);
+    });
+
+    testWidgets('reopening the sheet reuses the first page', (tester) async {
+      var resolved = 0;
+      await pumpReader(
+        tester,
+        ideasLoader: (_) async => _ideas(),
+        commentResolver: (itemId, paragraph, _) async {
+          resolved++;
+          return const BookCommentPage(
+            comments: [BookComment(id: 'a1', text: '第一段的段评')],
+          );
+        },
+      );
+      await tester.tap(find.text('12'));
+      await tester.pumpAndSettle();
+      expect(find.text('第一段的段评'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader-ideas-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('12'));
+      await tester.pumpAndSettle();
+      expect(find.text('第一段的段评'), findsOneWidget);
+      expect(resolved, 1);
+    });
+
+    testWidgets('an empty first page is not cached as if it were final', (
+      tester,
+    ) async {
+      var resolved = 0;
+      await pumpReader(
+        tester,
+        ideasLoader: (_) async => _ideas(),
+        commentResolver: (itemId, paragraph, _) async {
+          resolved++;
+          return resolved == 1
+              ? const BookCommentPage()
+              : const BookCommentPage(
+                  comments: [BookComment(id: 'a2', text: '第二次加载的段评')],
+                );
+        },
+      );
+      await tester.tap(find.text('12'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader-ideas-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('12'));
+      await tester.pumpAndSettle();
+      expect(resolved, 2);
+      expect(find.text('第二次加载的段评'), findsOneWidget);
     });
 
     testWidgets('long-pressing a commented paragraph offers 段评', (

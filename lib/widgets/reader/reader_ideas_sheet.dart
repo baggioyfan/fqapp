@@ -8,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
+import '../../services/api_client.dart';
 import '../../services/app_log.dart';
 import '../../services/reader_preferences.dart';
 import '../comment_emoji.dart';
@@ -78,6 +79,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   bool _loading = false;
   bool _failed = false;
+  String _loadError = '';
+  String _moreError = '';
   late String _authorId = _accountId(widget.authorId);
   final ScrollController _scroll = ScrollController();
 
@@ -171,6 +174,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     setState(() {
       _loading = true;
       _failed = false;
+      _loadError = '';
+      _moreError = '';
     });
     try {
       final page = await widget.loadComments(paragraph, null);
@@ -180,10 +185,11 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         _loading = false;
       });
       unawaited(_settleAfterScroll());
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _failed = true;
+        _loadError = _commentErrorMessage(error);
         _loading = false;
       });
     }
@@ -199,7 +205,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         _loading) {
       return;
     }
-    setState(() => _moreStatus = _MoreStatus.fetching);
+    setState(() {
+      _moreStatus = _MoreStatus.fetching;
+      _moreError = '';
+    });
     try {
       final next = await widget.loadComments(paragraph, '${page.nextOffset}');
       if (!mounted) return;
@@ -216,9 +225,12 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         _mergePage(next);
         _moreStatus = _MoreStatus.idle;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() => _moreStatus = _MoreStatus.failed);
+      setState(() {
+        _moreStatus = _MoreStatus.failed;
+        _moreError = _commentErrorMessage(error);
+      });
     }
   }
 
@@ -310,15 +322,33 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     }
     if (_failed) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('评论加载失败', style: TextStyle(color: _mutedColor, fontSize: 13)),
-            TextButton(
-              onPressed: _load,
-              child: Text('重试', style: TextStyle(color: _textColor)),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '评论加载失败',
+                style: TextStyle(color: _mutedColor, fontSize: 13),
+              ),
+              if (_loadError.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _loadError,
+                  key: const Key('reader-ideas-error'),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _mutedColor, fontSize: 12),
+                ),
+              ],
+              TextButton(
+                key: const Key('reader-ideas-retry'),
+                onPressed: _load,
+                child: Text('重试', style: TextStyle(color: _textColor)),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -383,9 +413,22 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     }
     if (_moreStatus == _MoreStatus.failed) {
       return Center(
-        child: TextButton(
-          onPressed: () => unawaited(_fetchNextPage()),
-          child: Text('加载失败，点击重试', style: TextStyle(color: _textColor)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_moreError.isNotEmpty)
+              Text(
+                _moreError,
+                key: const Key('reader-ideas-more-error'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _mutedColor, fontSize: 12),
+              ),
+            TextButton(
+              onPressed: () => unawaited(_fetchNextPage()),
+              child: Text('加载失败，点击重试', style: TextStyle(color: _textColor)),
+            ),
+          ],
         ),
       );
     }
@@ -440,6 +483,7 @@ class _CommentRowState extends State<_CommentRow> {
   bool _collapsed = false;
   bool _loading = false;
   bool _failed = false;
+  String _replyError = '';
 
   /// 上游明确回了「没有回复」（code=0 但 reply_list 为空）。这跟请求失败不是
   /// 一回事：段评的 reply_count 常常大于 0，实际上游早把这批回复清掉了。
@@ -500,6 +544,8 @@ class _CommentRowState extends State<_CommentRow> {
       _loading = true;
       _failed = false;
       _empty = false;
+      _replyError = '';
+      _repliesCollapsed = false;
     });
     AppLog.d('reader-replies', 'event=dispatch comment=$commentId mode=manual');
     try {
@@ -527,6 +573,7 @@ class _CommentRowState extends State<_CommentRow> {
       if (!mounted) return;
       setState(() {
         _failed = true;
+        _replyError = _commentErrorMessage(error);
         _loading = false;
       });
     }
@@ -739,6 +786,14 @@ class _CommentRowState extends State<_CommentRow> {
                 ],
                 if (_failed) ...[
                   const SizedBox(height: 2),
+                  if (_replyError.isNotEmpty)
+                    Text(
+                      _replyError,
+                      key: ValueKey('reader_reply_error_text_${comment.id}'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: mutedColor, fontSize: 12),
+                    ),
                   // 失败文案本身就是重试入口：官方在这里是静默的，但用户
                   // 点开过就应该能再试一次，而不是被一句「失败」卡住。
                   TextButton(
@@ -1161,4 +1216,20 @@ class _EmptyIdeas extends StatelessWidget {
       ),
     );
   }
+}
+
+/// User-facing failure line: keeps the upstream business message and code
+/// (e.g. `未知异常（错误码 110001）`) instead of a blank catch that left the
+/// reader unable to tell a server failure from an empty paragraph.
+String _commentErrorMessage(Object error) {
+  if (error is ApiException) {
+    final code = error.upstreamCode;
+    final message = error.message.trim().isEmpty
+        ? '请求失败'
+        : error.message.trim();
+    return code == null ? message : '$message（错误码 $code）';
+  }
+  final text = error.toString().trim();
+  if (text.isEmpty) return '请求失败';
+  return text.startsWith('Exception: ') ? text.substring(11) : text;
 }

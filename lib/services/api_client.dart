@@ -877,9 +877,20 @@ class ApiClient {
     );
     final status = response.statusCode;
     final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => parseParagraphComments(_decodeEnvelope(status, bytes)),
-    );
+    final payload = _decodeEnvelope(status, bytes);
+    // [_decodeEnvelope] exempts "unavailable" codes because chapter ideas treat
+    // them as decoration. For a paragraph's comment list a business error is
+    // not "no comments": surfacing it lets the sheet show the real reason and
+    // retry, instead of an empty state pretending the paragraph has none.
+    if (isUnavailableIdeaCode(payload['code']) ||
+        isUnavailableCode(payload['code'])) {
+      final rawCode = payload['code'];
+      throw ApiException(
+        '${payload['message'] ?? payload['msg'] ?? '请求失败'}',
+        upstreamCode: rawCode is int ? rawCode : int.tryParse('$rawCode'),
+      );
+    }
+    return Isolate.run(() => parseParagraphComments(payload));
   }
 
   // --- Discovery: suggestions, hot search, authors, ranks ------------------
@@ -1037,6 +1048,7 @@ class ApiClient {
     String? itemId,
     int? paraIndex,
     String? itemVersion,
+    Duration? timeout,
   }) async {
     final response = await _get(
       _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', {
@@ -1058,6 +1070,7 @@ class ApiClient {
           'item_version': itemVersion,
       }),
       method: 'POST',
+      timeout: timeout,
     );
     final status = response.statusCode;
     final bytes = response.bodyBytes;
@@ -1089,7 +1102,17 @@ class ApiClient {
       if (!preferReview) bookReview,
     ];
     Exception? failure;
+    // Serial route probing shares one overall deadline: a single namespace can
+    // take the full request timeout, so without a budget four dead routes
+    // would keep the user waiting four timeouts. Each attempt only receives
+    // what remains; when the budget is spent we stop and report the failure.
+    final deadline = DateTime.now().add(_timeout);
     for (final attempt in attempts) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        failure ??= TimeoutException('回复查询超时', _timeout);
+        break;
+      }
       final paragraph = attempt.paragraph;
       try {
         final page = await commentReplies(
@@ -1104,6 +1127,7 @@ class ApiClient {
           itemId: paragraph ? chapterId : null,
           paraIndex: paragraph ? paraIndex : null,
           itemVersion: paragraph ? itemVersion : null,
+          timeout: remaining,
         );
         if (page.isNotEmpty) {
           if (!paragraph) {

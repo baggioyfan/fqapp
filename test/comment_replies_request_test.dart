@@ -197,6 +197,38 @@ void main() {
     );
   });
 
+  test('回复串行探测共享总超时，不会每条路线各等一轮', () async {
+    final attempted = <String>[];
+    final transport = MockClient((request) async {
+      final q = request.url.queryParameters;
+      attempted.add('${q['comment_source']}:${q['group_id']}');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      return http.Response.bytes(
+        utf8.encode(jsonEncode({'code': 110001, 'message': '未知异常'})),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final api = ApiClient(
+      client: transport,
+      baseUrl: 'http://localhost:9000',
+      timeout: const Duration(milliseconds: 150),
+    );
+    final watch = Stopwatch()..start();
+    await expectLater(
+      api.paragraphCommentReplies(
+        'book',
+        'chapter',
+        const BookComment(id: 'c'),
+        paraIndex: 1,
+      ),
+      throwsA(isA<Exception>()),
+    );
+    watch.stop();
+    expect(attempted.length, lessThan(3));
+    expect(watch.elapsedMilliseconds, lessThan(500));
+  });
+
   test('段评回复可显式指定 (comment_type, group_type, server_channel) 与段落上下文', () async {
     final api = buildClient();
     await api.commentReplies(

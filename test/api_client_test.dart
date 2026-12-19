@@ -168,6 +168,106 @@ void main() {
       },
     );
 
+    test(
+      'business error codes throw with real message instead of empty',
+      () async {
+        for (final code in [110001, 103001, 1301008]) {
+          final transport = MockClient(
+            (_) async => http.Response.bytes(
+              utf8.encode(jsonEncode({'code': code, 'message': '未知异常'})),
+              200,
+            ),
+          );
+          addTearDown(transport.close);
+          final api = ApiClient(
+            client: transport,
+            baseUrl: 'http://localhost:9000',
+          );
+          await expectLater(
+            api.paragraphComments(
+              'book',
+              'chapter',
+              itemVersion: 'v',
+              paraIndex: 1,
+            ),
+            throwsA(
+              isA<ApiException>()
+                  .having((e) => e.upstreamCode, 'upstreamCode', code)
+                  .having((e) => e.message, 'message', '未知异常'),
+            ),
+          );
+        }
+      },
+    );
+
+    test('legacy-shaped fallback replies parse into comments', () async {
+      final transport = MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'code': 0,
+              'data': {
+                'common_list_info': {
+                  'total': 80964,
+                  'has_more': true,
+                  'cursor': '20',
+                },
+                'data_list': [
+                  {
+                    'comment': {
+                      'comment_id': 'legacy-1',
+                      'common': {
+                        'content': {
+                          'text': '旧接口段评',
+                          'image_data_list': {
+                            'image_data': [
+                              {'web_url': 'https://example.test/legacy.jpg'},
+                            ],
+                          },
+                        },
+                        'user_info': {
+                          'base_info': {
+                            'user_name': '旧用户',
+                            'user_id_str': '42',
+                          },
+                          'user_tag': {'is_author': true},
+                        },
+                      },
+                      'stat': {'digg_count': 7, 'reply_count': 3},
+                      'user_action': {'author_digg_time': 1},
+                      'permission_executed_by': 0,
+                    },
+                  },
+                ],
+              },
+            }),
+          ),
+          200,
+        ),
+      );
+      addTearDown(transport.close);
+      final api = ApiClient(
+        client: transport,
+        baseUrl: 'http://localhost:9000',
+      );
+      final page = await api.paragraphComments(
+        'book',
+        'chapter',
+        itemVersion: 'v',
+        paraIndex: 1,
+      );
+      expect(page.totalCount, 80964);
+      expect(page.hasMore, isTrue);
+      final comment = page.comments.single;
+      expect(comment.text, '旧接口段评');
+      expect(comment.userName, '旧用户');
+      expect(comment.isAuthor, isTrue);
+      expect(comment.diggCount, 7);
+      expect(comment.replyCount, 3);
+      expect(comment.authorLiked, isTrue);
+      expect(comment.hiddenByPermission, isFalse);
+    });
+
     test('the cursor token is forwarded so the panel can page', () async {
       final requests = <Uri>[];
       final transport = MockClient((request) async {

@@ -1,5 +1,9 @@
 part of '../reader_page.dart';
 
+/// Per-reader-page first-page cache for a paragraph's comments.
+final Expando<Map<String, BookCommentPage>> _readerParagraphPages =
+    Expando<Map<String, BookCommentPage>>('readerParagraphPages');
+
 /// Paragraph ideas (段评) loading and the ideas sheet.
 extension _ReaderPageIdeas on _ReaderPageState {
   /// Loads the chapter's paragraph ideas. Decoration only: a failure leaves the
@@ -130,13 +134,19 @@ extension _ReaderPageIdeas on _ReaderPageState {
     final initialFactor = _ideasPanelFactor(anchor);
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
+    final ideaVersion = chapter.version.isEmpty
+        ? ideaSnapshot.itemVersion
+        : chapter.version;
     final replyLoader = _ideasReplyLoader(
       chapter,
       paraIndex: focusParaIndex,
-      itemVersion: chapter.version.isEmpty
-          ? ideaSnapshot.itemVersion
-          : chapter.version,
+      itemVersion: ideaVersion,
     );
+    // First-page cache per reader page. Reopening the sheet (or folding a
+    // bubble again) used to refetch the same first page every time; keeping it
+    // here makes reopen instant while pagination still hits the network.
+    final paragraphPages = _readerParagraphPages[this] ??=
+        <String, BookCommentPage>{};
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
@@ -176,16 +186,32 @@ extension _ReaderPageIdeas on _ReaderPageState {
             initialParaIndex: focusParaIndex,
             quoteOf: _paragraphQuoteText,
             loadComments: (paragraph, cursor) async {
-              final resolver = widget.commentResolver;
-              if (resolver != null) {
-                return resolver(chapter.itemId, paragraph, cursor);
+              final firstPage = cursor == null || cursor.isEmpty;
+              final key =
+                  '${widget.bookId}\u0000${chapter.itemId}\u0000$ideaVersion'
+                  '\u0000${paragraph.paraIndex}';
+              if (firstPage) {
+                final cached = paragraphPages[key];
+                if (cached != null) return cached;
               }
-              return _defaultComments(
-                chapter,
-                paragraph,
-                ideaSnapshot.itemVersion,
-                cursor,
-              );
+              final resolver = widget.commentResolver;
+              final page = resolver != null
+                  ? await resolver(chapter.itemId, paragraph, cursor)
+                  : await _defaultComments(
+                      chapter,
+                      paragraph,
+                      ideaSnapshot.itemVersion,
+                      cursor,
+                    );
+              // Never cache an empty first page: an upstream hiccup must not
+              // masquerade as "this paragraph has no comments" on reopen.
+              if (firstPage && page.comments.isNotEmpty) {
+                paragraphPages[key] = page;
+                while (paragraphPages.length > 48) {
+                  paragraphPages.remove(paragraphPages.keys.first);
+                }
+              }
+              return page;
             },
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
