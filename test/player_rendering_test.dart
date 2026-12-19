@@ -136,7 +136,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('player-rate-text')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('player-rate-sheet-4')));
+      await tester.tap(find.byKey(const ValueKey('player-rate-sheet-5')));
       await tester.pumpAndSettle();
       // 关闭「默认静音」且从未选过音量：恢复到 50%，不是系统满音量。
       expect(player.calls, ['volume:0.5', 'rate:2.0']);

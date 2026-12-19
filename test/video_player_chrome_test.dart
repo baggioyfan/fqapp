@@ -76,7 +76,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('player-more-rate-row')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('player-rate-sheet')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('player-rate-sheet-4')));
+    await tester.tap(find.byKey(const ValueKey('player-rate-sheet-5')));
     await tester.pumpAndSettle();
     expect(player.rate, 2);
     expect(await PlayerPreferences.loadPlaybackRate(), 2);
@@ -1195,7 +1195,7 @@ void main() {
         final olderReply = Completer<void>();
         // 两支面板（通用兜底 / 短剧深色 V2）都在「视频设置」里留一行倍速
         // 入口（这套夹具的竖屏底栏不显示当前档），点开的是同一张档位弹层。
-        // 档位索引对应 `PlayerPreferences.playbackRates`（0.75/1/1.25/1.5/2/3）。
+        // 档位索引对应 `PlayerPreferences.playbackRates`（0.75/1/1.25/1.5/1.75/2/3）。
         Future<void> pickRate(int index) async {
           await tester.tap(find.byTooltip('更多'));
           await tester.pumpAndSettle();
@@ -1215,7 +1215,7 @@ void main() {
           await tester.pumpAndSettle();
           player.rateAcknowledgement = olderReply;
           // 2x：原生回执被按住，落库先行的效果要等旧回执不能让位。
-          await pickRate(4);
+          await pickRate(5);
           player.rateAcknowledgement = null;
           // 紧接着改 1.25x：旧回执后到也不能把新档位覆盖回去。
           await pickRate(2);
@@ -1805,7 +1805,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const ValueKey('player-more-panel')), findsNothing);
     expect(find.byKey(const ValueKey('player-side-rates')), findsOneWidget);
-    for (final label in ['0.75x', '1x', '1.25x', '1.5x', '2x', '3x']) {
+    for (final label in ['0.75x', '1x', '1.25x', '1.5x', '1.75x', '2x', '3x']) {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('player-side-rates')),

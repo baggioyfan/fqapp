@@ -205,7 +205,7 @@ void main() {
     expect(find.text('1.25x'), findsOneWidget);
     expect(find.text('清晰度'), findsOneWidget);
     expect(find.text('720P'), findsOneWidget);
-    for (final label in ['0.75x', '1x', '1.5x', '2x', '3x']) {
+    for (final label in ['0.75x', '1x', '1.5x', '1.75x', '2x', '3x']) {
       expect(find.text(label), findsNothing, reason: '$label 不该内联在面板里');
     }
     await tester.tap(find.text('倍速'));
