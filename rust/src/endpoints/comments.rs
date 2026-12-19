@@ -893,6 +893,13 @@ fn handle_comment_replies<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
         if let Ok(para_index) = params.get_str("para_index").trim().parse::<i64>() {
             body["business_param"]["para_index"] = json!(para_index);
         }
+        // 分页游标：首页不带 cursor 且 need_count=true，继续展开时带上 cursor
+        // 并要求上游只返回本页，不再重复统计总数。
+        let cursor = params.get_str("cursor");
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        body["business_param"]["need_count"] = json!(cursor.is_empty());
         let body = serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.to_string()))?;
 
         Upstream::new(ctx.up.clone())
