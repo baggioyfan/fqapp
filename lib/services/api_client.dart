@@ -456,6 +456,53 @@ class ApiClient {
     return _decodeAsync(r);
   }
 
+  /// 批量书籍详情（官方 `bookapi/multi-detail`）。
+  ///
+  /// 书架 / 历史列表页一次能问 100 本，核心按上限自动切片并把各片的
+  /// `data` 拼成一个数组，调用方不用关心分片。返回的是每本的扁平字段
+  /// （与 `/detail` 同一套 schema，只缺 `author_info`，由 `author` /
+  /// `author_id` 兜底），直接交给 `BookDetail.fromPayload` 解释。
+  Future<List<Map<String, dynamic>>> bookDetailsBatch(
+    List<String> bookIds,
+  ) async {
+    final ids = [
+      for (final id in bookIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(_url('/api/v1/books/batch', {'ids': ids.join(',')}));
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// 批量章节元数据（官方 `directory/all_infos`）。
+  ///
+  /// 一次最多 50 章，核心自动切片。每行是目录同款字段（`item_id`、
+  /// `title`、`volume_name`、`version`、`chapter_word_number`），可以直接用
+  /// `Chapter.fromRaw` 还原。
+  Future<List<Map<String, dynamic>>> chapterInfosBatch(
+    List<String> itemIds,
+  ) async {
+    final ids = [
+      for (final id in itemIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(
+      _url('/api/v1/chapters/infos', {'ids': ids.join(',')}),
+    );
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// `data` 是数组的端点（批量详情 / 批量章节信息）统一的取行逻辑。
+  static List<Map<String, dynamic>> _payloadRows(Map<String, dynamic> payload) {
+    final data = payload['data'];
+    if (data is! List) return const [];
+    return [
+      for (final row in data)
+        if (row is Map<String, dynamic>) row,
+    ];
+  }
+
   /// Book directory — returns data.data.chapterListWithVolume.
   Future<Map<String, dynamic>> directory(
     String bookId, {
