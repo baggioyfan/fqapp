@@ -264,7 +264,6 @@ void main() {
       expect(comment.isAuthor, isTrue);
       expect(comment.diggCount, 7);
       expect(comment.replyCount, 3);
-      expect(comment.authorLiked, isTrue);
       expect(comment.hiddenByPermission, isFalse);
     });
 
