@@ -664,13 +664,12 @@ extension _ReaderPageBuild on _ReaderPageState {
             !_readerBookIsImported &&
             !_loading &&
             _error == null &&
-            _ideas.total > 0 &&
-            _chapterEndParagraph() != null,
+            _paragraphCommentsAvailable,
+        commentsEnabled: _paragraphCommentsEnabled,
         inShelf: inShelf(_shelfEntry),
         onBack: () => Navigator.of(context).pop(),
         onCache: () => unawaited(_showCache()),
-        onComments: () =>
-            unawaited(_showIdeas(focusParaIndex: _chapterEndParagraph())),
+        onToggleComments: _toggleParagraphComments,
         onShelf: () => unawaited(
           toggleShelf(context, _shelfEntry, onMessage: _showMessage),
         ),

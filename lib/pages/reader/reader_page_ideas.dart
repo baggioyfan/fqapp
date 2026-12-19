@@ -6,10 +6,24 @@ final Expando<Map<String, BookCommentPage>> _readerParagraphPages =
 
 /// Paragraph ideas (段评) loading and the ideas sheet.
 extension _ReaderPageIdeas on _ReaderPageState {
+  /// The 段评 switch reuses [ReaderPreferences.showParagraphBubbles]. When it is
+  /// off the reader skips everything 段评 feeds: loading, neighbour prefetch,
+  /// the ideas-driven re-measure and the 段评 sheet itself.
+  bool get _paragraphCommentsEnabled => _preferences.showParagraphBubbles;
+
+  /// Whether this book can load paragraph ideas at all (the same guards as
+  /// [_loadIdeas]). Used to keep the toolbar toggle reachable while it is off.
+  bool get _paragraphCommentsAvailable {
+    if (widget.localOnly) return false;
+    final loader = widget.ideasLoader;
+    if (loader == null && widget.chapterCache != null) return false;
+    return true;
+  }
+
   /// Loads the chapter's paragraph ideas. Decoration only: a failure leaves the
   /// reader fully usable with the段评 action hidden.
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
-    if (widget.localOnly) return;
+    if (!_paragraphCommentsEnabled || widget.localOnly) return;
     final loader = widget.ideasLoader;
     if (loader == null && widget.chapterCache != null) {
       // An injected cache means the caller drives its own data; do not reach
@@ -19,6 +33,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     try {
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (!mounted || generation != _loadGeneration) return;
+      if (!_paragraphCommentsEnabled) return;
       if (chapter.itemId != widget.chapters[_index].itemId) return;
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
       final previous = _ideasCache[cacheKey];
@@ -45,6 +60,18 @@ extension _ReaderPageIdeas on _ReaderPageState {
       // Keep the section hidden rather than surfacing a failure. Catches Error
       // as well as Exception: ideas are decoration, not a page-level failure.
     }
+  }
+
+  /// Flips the 段评 switch from the toolbar. Turning it off drops the loaded
+  /// ideas (and their cache) so nothing 段评-driven stays on screen; turning it
+  /// back on fetches the current chapter's ideas again.
+  void _toggleParagraphComments() {
+    _previewPreferences(
+      _preferences.copyWith(
+        showParagraphBubbles: !_preferences.showParagraphBubbles,
+      ),
+    );
+    unawaited(_savePreferences());
   }
 
   /// The in-text paragraph-comment bubble, built during layout so it can be
@@ -114,6 +141,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// not drawing (gated channel, lite mode, title) but which still have
   /// comments to read.
   bool _paragraphHasIdeas(int paraIndex) {
+    if (!_paragraphCommentsEnabled) return false;
     for (final paragraph in _ideas.paragraphs) {
       if (paragraph.paraIndex == paraIndex) return paragraph.hasIdeas;
     }
@@ -127,7 +155,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     Offset? anchor,
   }) async {
     final ideaSnapshot = sourceIdeas ?? _ideas;
-    if (ideaSnapshot.isEmpty) return;
+    if (!_paragraphCommentsEnabled || ideaSnapshot.isEmpty) return;
     // 官方 `above_comment_px`: keep the paragraph under discussion visible above
     // the list. Only the long-press entry knows where it pressed; the bubble
     // entry keeps the screenshot-matched resting height.

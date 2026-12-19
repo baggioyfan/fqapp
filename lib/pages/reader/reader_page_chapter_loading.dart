@@ -125,7 +125,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         _showMessage('本章替换失败，已显示原文：${replacement.error}');
       }
       unawaited(_prefetchAround(_index));
-      unawaited(_loadIdeas(chapter, generation));
+      if (_paragraphCommentsEnabled) {
+        unawaited(_loadIdeas(chapter, generation));
+      }
       unawaited(_loadUnderlines());
       if (!loaded.fetched && content.needsRefresh()) {
         unawaited(_refreshCachedChapter(chapter));

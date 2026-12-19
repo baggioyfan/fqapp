@@ -14,10 +14,11 @@ class ReaderClassicToolbar extends StatelessWidget {
     required this.preset,
     required this.showCache,
     required this.showComments,
+    required this.commentsEnabled,
     required this.inShelf,
     required this.onBack,
     required this.onCache,
-    required this.onComments,
+    required this.onToggleComments,
     required this.onShelf,
     required this.onShare,
     required this.onMore,
@@ -26,10 +27,11 @@ class ReaderClassicToolbar extends StatelessWidget {
   final ReaderThemePreset preset;
   final bool showCache;
   final bool showComments;
+  final bool commentsEnabled;
   final bool inShelf;
   final VoidCallback onBack;
   final VoidCallback onCache;
-  final VoidCallback onComments;
+  final VoidCallback onToggleComments;
   final VoidCallback onShelf;
   final VoidCallback? onShare;
   final VoidCallback onMore;
@@ -83,9 +85,11 @@ class ReaderClassicToolbar extends StatelessWidget {
                   if (showComments)
                     _action(
                       'reader-toolbar-chapter-comments',
-                      LucideIcons.message_circle,
-                      '本章评论',
-                      onComments,
+                      commentsEnabled
+                          ? LucideIcons.message_circle
+                          : LucideIcons.message_circle_off,
+                      commentsEnabled ? '段评开关：已开启' : '段评开关：已关闭',
+                      onToggleComments,
                     ),
                   if (onShare != null)
                     _action(

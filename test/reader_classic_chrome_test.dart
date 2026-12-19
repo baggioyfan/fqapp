@@ -1055,14 +1055,13 @@ void main() {
     expect(find.byKey(const ValueKey('chapter-cache-scroll')), findsOneWidget);
     await closePanel('chapter-cache-scroll');
 
-    // 章评：真实段评数据打开段评面板。
+    // 段评开关：顶栏图标切换段评，关闭后再点恢复（不再从顶栏直接弹面板）。
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
     await openAction('reader-toolbar-chapter-comments');
-    expect(find.byKey(const Key('reader-ideas-title')), findsOneWidget);
-    expect(find.text('第一段评论'), findsOneWidget);
-    Navigator.of(
-      tester.element(find.byKey(const Key('reader-ideas-title'))),
-    ).pop();
-    await tester.pumpAndSettle();
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isFalse);
+    expect(find.byKey(const Key('reader-ideas-title')), findsNothing);
+    await openAction('reader-toolbar-chapter-comments');
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
 
     // 设置：经典一屏面板（不是档案分类网格）；操作入口已移除，操作项仍从
     // 更多设置里的“操作”分类进入。
@@ -1368,10 +1367,11 @@ Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
             preset: ReaderThemePreset.light,
             showCache: true,
             showComments: true,
+            commentsEnabled: true,
             inShelf: true,
             onBack: () => fired.add('back'),
             onCache: () => fired.add('cache'),
-            onComments: () => fired.add('comments'),
+            onToggleComments: () => fired.add('comments'),
             onShelf: () => fired.add('shelf'),
             onShare: () => fired.add('share'),
             onMore: () => fired.add('more'),

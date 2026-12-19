@@ -387,6 +387,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.einkRefreshInterval != _preferences.einkRefreshInterval;
     final joinChanged =
         preferences.scrollChapterMode != _preferences.scrollChapterMode;
+    final commentsChanged =
+        preferences.showParagraphBubbles != _preferences.showParagraphBubbles;
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
@@ -395,12 +397,22 @@ extension _ReaderPagePreferences on _ReaderPageState {
       }
       // 刷新间隔改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged) _einkPageCounter = 0;
+      if (commentsChanged && !_preferences.showParagraphBubbles) {
+        // 段评开关关闭：丢掉已加载段评和预取缓存，加载/预取/重排分支随开关跳过。
+        _ideas = ChapterIdeas.empty;
+        _ideasCache.clear();
+        ++_ideasRevision;
+      }
     });
     _syncDesktopShell();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
     unawaited(_device.keepScreenOn(_preferences.keepScreenOn));
     if (fontChanged) unawaited(_loadFont(preferences.fontPath));
+    if (commentsChanged && _preferences.showParagraphBubbles) {
+      // Re-enabled: the ideas were dropped on the way off, fetch them again.
+      unawaited(_loadIdeas(_chapter, _loadGeneration));
+    }
     if (_controlsVisible) unawaited(_loadVideoMatch());
   }
 

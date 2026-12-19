@@ -86,6 +86,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
   }
 
   Future<ChapterIdeas> _joinedIdeas(Chapter chapter) async {
+    if (!_paragraphCommentsEnabled) return ChapterIdeas.empty;
     if (widget.localOnly ||
         widget.ideasLoader == null && widget.chapterCache != null) {
       return ChapterIdeas.empty;
