@@ -120,12 +120,10 @@ void main() {
       final prevTheme = themeModeNotifier.value;
       final prevEink = einkModeNotifier.value;
       final prevOled = oledModeNotifier.value;
-      final prevTransition = themeTransitionEnabledNotifier.value;
       addTearDown(() {
         themeModeNotifier.value = prevTheme;
         einkModeNotifier.value = prevEink;
         oledModeNotifier.value = prevOled;
-        themeTransitionEnabledNotifier.value = prevTransition;
       });
 
       SharedPreferences.setMockInitialValues({
@@ -217,12 +215,10 @@ void main() {
       final prevTheme = themeModeNotifier.value;
       final prevEink = einkModeNotifier.value;
       final prevOled = oledModeNotifier.value;
-      final prevTransition = themeTransitionEnabledNotifier.value;
       addTearDown(() {
         themeModeNotifier.value = prevTheme;
         einkModeNotifier.value = prevEink;
         oledModeNotifier.value = prevOled;
-        themeTransitionEnabledNotifier.value = prevTransition;
       });
 
       SharedPreferences.setMockInitialValues({
