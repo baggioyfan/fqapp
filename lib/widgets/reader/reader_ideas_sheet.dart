@@ -545,7 +545,7 @@ class _CommentRowState extends State<_CommentRow> {
       _failed = false;
       _empty = false;
       _replyError = '';
-      _repliesCollapsed = false;
+      _collapsed = false;
     });
     AppLog.d('reader-replies', 'event=dispatch comment=$commentId mode=manual');
     try {
