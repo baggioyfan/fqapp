@@ -23,6 +23,8 @@ import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
 import '../services/chapter_download_source.dart';
 import '../services/connectivity_status.dart';
+import '../services/imported_book_store.dart';
+import '../services/local_book_launcher.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../services/player_history.dart';
@@ -2569,6 +2571,18 @@ Future<void> openBookDetail(
   MediaItem item, {
   BookOpenEntry entry = BookOpenEntry.discover,
 }) async {
+  // 本地导入书没有远端详情页可加载；我的页记录、统计页、首页继续阅读和
+  // 浏览历史都汇到这里，直接进入本地阅读器。移出书架后文件仍保留，因此
+  // 这些入口不会变成点不进去的死记录（issue #778）。
+  if (ImportedBookStore.isLocalBookId(item.id)) {
+    final opened = await openLocalBook(context, item);
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('本地书籍文件不可用')));
+    }
+    return;
+  }
   // 书旗条目走自己的详情页：它的 bookId 是另一套命名空间，番茄的 DetailPage
   // 会拿这个 id 去查番茄接口，必然查不到。
   if (isShuqiItem(item)) {
