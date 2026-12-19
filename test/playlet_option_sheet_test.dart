@@ -35,15 +35,16 @@ void main() {
   testWidgets('the rate sheet lists the official playrates', (tester) async {
     await mount(tester, (context) => showPlayletRateSheet(context, rate: 1));
     expect(find.byKey(const ValueKey('player-rate-sheet')), findsOneWidget);
+    final sheet = find.byKey(const ValueKey('player-rate-sheet'));
+    final scrollable = find.descendant(
+      of: sheet,
+      matching: find.byType(Scrollable),
+    );
+    // 档位列表是懒建的可滚动列表：7 档时靠后的档位要滚到才建出来。
     for (final label in ['0.75x', '1x', '1.25x', '1.5x', '1.75x', '2x', '3x']) {
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('player-rate-sheet')),
-          matching: find.text(label),
-        ),
-        findsOneWidget,
-        reason: '缺少档位 $label',
-      );
+      final item = find.descendant(of: sheet, matching: find.text(label));
+      await tester.scrollUntilVisible(item, 40, scrollable: scrollable);
+      expect(item, findsOneWidget, reason: '缺少档位 $label');
     }
     expect(find.text('1x（默认）'), findsNothing, reason: '档位不带（默认）后缀');
     expect(tester.takeException(), isNull);
