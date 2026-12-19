@@ -556,28 +556,86 @@ fn medusa(
     let f13 = hash_f13_v5(query_hash, body_md5, ts);
     let flags = [0u8; 8];
 
+    // 2026-12-19: 上游把取流口按「真机 Medusa 布局」校验，旧的精简信封
+    // （没有设备块 / 进程字段，field 21 = 312）在所有门都只能拿到 200 空包。
+    // 以下字段布局对齐 MyDouyin（hgsign/medusa_v5.go，2026-11-23 真机抓包，
+    // 12-19 实测仍可出流）：设备块补到 40 个 tag，环境带 PID/PPID/时钟，
+    // field 15 是递增计数器，field 21 用真机状态 369，field 24 带 sts/fkd/pd。
+    let now_ms = ts as i64 * 1_000;
+    let launch_ms = state.started_ms;
+    let uptime = (ts as i64 - launch_ms / 1_000).max(1);
+    let pid = 3_000 + launch_ms.rem_euclid(25_000);
+    let ppid = 500 + (launch_ms / 25_000).rem_euclid(700);
+    let install_ms = launch_ms - 7 * 24 * 3_600 * 1_000;
+    static MEDUSA_COUNTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(20);
+    let counter = MEDUSA_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let storage_gb: f32 = 106.83;
+    let storage_free: f32 = 30.11;
+    let memory_gb: f32 = 5.37;
+    let memory_free: f32 = 1.85;
+
     let device = proto(&[
         (1, Field::Sint(1)),
-        (2, Field::Sint(2)),
         string_field(3, &app_id),
         string_field(4, identity.device_id),
-        string_field(5, &state.nonce),
+        string_field(5, "!notset!"),
         string_field(6, "!noperm!"),
+        (7, Field::Sint(-888_888)),
+        (8, Field::Sint(-888_888)),
+        (9, Field::Sint(2)),
+        (10, Field::Sint(-888_888)),
+        string_field(11, "!notset!"),
         string_field(12, "Asia/Shanghai,8"),
         string_field(13, "zh_CN"),
+        (14, Field::Sint(8)),
+        (16, Field::Float(storage_gb)),
+        (17, Field::Float(storage_free)),
+        (18, Field::Float(memory_gb)),
+        (19, Field::Float(memory_free)),
+        (20, Field::Float(storage_gb * 2.0)),
+        (21, Field::Float(storage_free * 2.0)),
         string_field(22, OS_VERSION),
-        (25, Field::Sint(state.started_ms)),
+        (23, Field::Sint(60)),
+        (24, Field::Sint(10)),
+        (25, Field::Sint(install_ms)),
+        (26, Field::Sint(launch_ms + 540)),
+        (27, Field::Sint(install_ms)),
+        (28, Field::Sint(now_ms)),
+        (29, Field::Sint(1)),
         string_field(30, DEVICE_TYPE),
-        string_field(31, "HONOR"),
-        string_field(32, DEVICE_TYPE),
-        string_field(34, "HONOR"),
+        string_field(31, DEVICE_BRAND),
+        string_field(32, "!notset!"),
+        string_field(33, "!notset!"),
+        string_field(34, "!notset!"),
+        string_field(35, DEVICE_BRAND),
+        string_field(36, "!notset!"),
+        (38, Field::Sint(3)),
+        (40, Field::Sint(launch_ms)),
     ]);
 
-    let environment = proto(&[
+    let mut environment = proto(&[
+        (1, Field::Sint(uptime)),
         string_field(6, "v04.10.03.04-bugfix"),
+        (7, Field::Sint(pid)),
         string_field(8, CHANNEL),
         bytes_field(12, &device),
+    ]);
+    // field 13 是显式空 bytes 字段；proto() 会跳过空切片，这里按原布局补上。
+    environment.push((13 << 3) as u8 | 2);
+    environment.push(0);
+    environment.extend(proto(&[
         string_field(14, VERSION_NAME),
+        (15, Field::Sint(ppid)),
+        (18, Field::Sint(ts as i64 + 766_353_820)),
+        (19, Field::Sint(ts as i64 + 16)),
+        (20, Field::Sint(ts as i64 - 1_072_050_540)),
+    ]));
+
+    let counters = proto(&[
+        (1, Field::Sint(counter)),
+        (2, Field::Sint(5)),
+        (3, Field::Sint(694_367)),
+        (5, Field::Sint(694_367)),
     ]);
 
     let message = proto(&[
@@ -594,26 +652,15 @@ fn medusa(
         (12, Field::Sint(ts as i64)),
         bytes_field(13, &f13),
         bytes_field(14, &query_hash[..6]),
-        (
-            15,
-            Field::Bytes(proto(&[
-                (1, Field::Sint(1)),
-                (2, Field::Sint(1)),
-                (3, Field::Sint(1)),
-                (5, Field::Sint(1)),
-            ])),
-        ),
+        bytes_field(15, &counters),
         (17, Field::Sint(ts as i64)),
         string_field(20, "none"),
-        // Wire field 21: official App/SDK send 624 (zigzag => 312). The old
-        // value 377 makes upstream answer HTTP 200 with an empty body; a
-        // same-request A/B in `N3urda/hongguoTV` #107 restored both failing
-        // samples by changing only this field.
-        (21, Field::Sint(312)),
+        // Wire field 21: 真机状态 369（旧值 312 已不被取流口接受）。
+        (21, Field::Sint(369)),
         bytes_field(23, &environment),
         string_field(
             24,
-            r#"{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}"#,
+            r#"{"cmr":16777216,"cmr2":16777216,"un_h":2398682137,"vpn":0,"sts":27,"kd":0,"fkd":1963693275,"pd":1442983616,"lp":"2|520830913092|521433182354|2078052786776|1081701896","fl":"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138","dyn":"","do":0,"tk":true}"#,
         ),
     ]);
 
