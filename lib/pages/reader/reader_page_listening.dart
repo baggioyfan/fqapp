@@ -135,7 +135,11 @@ extension _ReaderPageListening on _ReaderPageState {
     if (ttsRange != null &&
         session.textReplacementRevision ==
             (_replacement?.snapshotRevision ?? 0)) {
-      final translated = narrationLayoutRange(layout, ttsRange);
+      final translated = narrationLayoutRange(
+        layout,
+        ttsRange,
+        spokenTitleLength: session.spokenTitleLength,
+      );
       if (translated != null) return (translated.start, translated.end);
     }
     // 逐句搜索兜底：句尾落到下一页这类跨页情形索引对不上，但正文里能找到。

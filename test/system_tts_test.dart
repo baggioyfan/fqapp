@@ -56,6 +56,7 @@ void main() {
 
   SystemTtsPlayback session({
     String text = '正文。',
+    String chapterTitle = '第一章',
     Future<String> Function(Chapter)? loader,
     TextReplacementStore? replacements,
   }) => SystemTtsPlayback(
@@ -63,7 +64,7 @@ void main() {
       bookId: 'local:book',
       title: '本地书',
       chapters: [
-        Chapter(itemId: 'c1', title: '第一章', volumeName: '正文'),
+        Chapter(itemId: 'c1', title: chapterTitle, volumeName: '正文'),
         Chapter(itemId: 'c2', title: '第二章', volumeName: '正文'),
       ],
       startIndex: 0,
@@ -157,14 +158,20 @@ void main() {
       try {
         playback.start();
         await tester.pump();
-        final id = (spoken().single.arguments as Map)['id'];
-        await event({'type': 'done', 'id': id});
-        await tester.pump();
+        final spokenCalls = spoken();
+        expect(spokenCalls.map((c) => (c.arguments as Map)['text']), [
+          '第一章\n',
+          '正文。',
+        ]);
+        for (final call in spokenCalls) {
+          await event({'type': 'done', 'id': (call.arguments as Map)['id']});
+          await tester.pump();
+        }
         expect(requested, ['c2']);
         await playback.close();
         chapter.complete('迟到的第二章');
         await tester.pump();
-        expect(spoken(), hasLength(1));
+        expect(spoken(), hasLength(2));
         expect(ListeningSession.instance.bookId, isNull);
       } finally {
         if (!chapter.isCompleted) chapter.complete('第二章');
@@ -182,17 +189,24 @@ void main() {
       try {
         playback.start();
         await tester.pump();
-        final oldId = (spoken().single.arguments as Map)['id'];
-        await event({'type': 'range', 'id': oldId, 'start': 2});
+        final title = spoken().first.arguments as Map;
+        final oldBody = spoken().last.arguments as Map;
+        expect(title['text'], '第一章\n');
+        expect(oldBody['text'], '甲乙丙丁。');
+        await event({'type': 'start', 'id': title['id']});
+        await event({'type': 'done', 'id': title['id']});
+        await tester.pump();
+        await event({'type': 'range', 'id': oldBody['id'], 'start': 2});
         await playback.pause();
         await playback.resume();
         expect((spoken().last.arguments as Map)['text'], '丙丁。');
-        await event({'type': 'done', 'id': oldId});
+        await event({'type': 'done', 'id': oldBody['id']});
         await tester.pump();
         expect(playback.index, 0);
-        expect(spoken(), hasLength(2));
+        expect(spoken(), hasLength(3));
         expect(ListeningSession.instance.duration, Duration.zero);
-        expect(ListeningSession.instance.textProgress, closeTo(0.4, 0.001));
+        // Offset 6 of '第一章\n甲乙丙丁。' (9 chars).
+        expect(ListeningSession.instance.textProgress, closeTo(6 / 9, 0.001));
       } finally {
         await playback.close();
         await tester.pump();
@@ -209,9 +223,11 @@ void main() {
       try {
         playback.start();
         await tester.pump();
-        // The next sentence is queued straight away, so the first utterance is
-        // the one at the head of the list.
-        final first = spoken().first.arguments as Map;
+        // The chapter title is its own first utterance, followed by the
+        // sentence queued straight away while it plays.
+        final title = spoken().first.arguments as Map;
+        expect(title['text'], '第一章\n');
+        final first = spoken()[1].arguments as Map;
         expect((first['text'] as String).length, 299);
         await event({'type': 'done', 'id': first['id']});
         await tester.pump();
@@ -338,6 +354,67 @@ void main() {
     },
   );
 
+  group('systemTtsSpokenText', () {
+    List<ChapterBlock> bodyOf(String text, String title) =>
+        ChapterContent.fromPlainText(text).withoutLeadingTitle(title).blocks;
+
+    test('speaks the chapter title before the body', () {
+      final spoken = systemTtsSpokenText('第一章', bodyOf('正文。', '第一章'));
+      expect(spoken.text, '第一章\n正文。');
+      expect(spoken.titleLength, 3);
+      expect(systemTtsTitlePrefixLength('第一章', bodyOf('正文。', '第一章')), 4);
+    });
+
+    test('a blank title contributes no prefix', () {
+      final spoken = systemTtsSpokenText('   ', bodyOf('正文。', '   '));
+      expect(spoken.text, '正文。');
+      expect(spoken.titleLength, 0);
+      expect(systemTtsTitlePrefixLength('   ', bodyOf('正文。', '   ')), 0);
+    });
+
+    test('a repeated leading title is not spoken twice', () {
+      final blocks = bodyOf('第一章\n第一章\n正文。', '第一章');
+      final spoken = systemTtsSpokenText('第一章', blocks);
+      expect(spoken.text, '第一章\n正文。');
+      expect(spoken.titleLength, 0);
+    });
+
+    test('whitespace differences do not duplicate the title', () {
+      const blocks = [ChapterParagraph('第 一 章'), ChapterParagraph('正文。')];
+      final spoken = systemTtsSpokenText('第一章', blocks);
+      expect(spoken.text, '第 一 章\n正文。');
+      expect(spoken.titleLength, 0);
+    });
+
+    test('a title-only chapter still has speakable text', () {
+      final spoken = systemTtsSpokenText('第一章', const []);
+      expect(spoken.text, '第一章');
+      expect(spoken.titleLength, 3);
+      expect(systemTtsTitlePrefixLength('第一章', const []), 0);
+    });
+  });
+
+  testWidgets('a blank chapter title adds no empty utterance', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(text: '第一句。第二句。', chapterTitle: '   ');
+    try {
+      playback.start();
+      await tester.pump();
+      expect(spoken().map((c) => (c.arguments as Map)['text']), [
+        '第一句。',
+        '第二句。',
+      ]);
+      final first = spoken().first.arguments as Map;
+      await event({'type': 'start', 'id': first['id']});
+      await tester.pump();
+      expect(ListeningSession.instance.sentenceRange, (start: 0, end: 4));
+      expect(ListeningSession.instance.spokenTitleLength, 0);
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+
   group('sentenceRangeAt', () {
     test('narrows to the sentence under the offset', () {
       const text = '第一句。第二句！第三句？';
@@ -419,33 +496,34 @@ void main() {
     try {
       playback.start();
       await tester.pump();
-      // A sentence per utterance is what lets a voice without `onRangeStart`
-      // wash one sentence: the engine can only report the slice it was given.
+      // The chapter title is spoken first in its own utterance, then one
+      // sentence per utterance drives the highlight.
       expect(spoken().map((c) => (c.arguments as Map)['text']), [
+        '第一章\n',
         '第一句。',
-        '第二句。',
       ]);
       expect((spoken().first.arguments as Map)['queue'], isFalse);
       expect((spoken().last.arguments as Map)['queue'], isTrue);
-      final first = spoken().first.arguments as Map;
+      final title = spoken().first.arguments as Map;
       final second = spoken().last.arguments as Map;
-      await event({'type': 'start', 'id': first['id']});
+      await event({'type': 'start', 'id': title['id']});
       await tester.pump();
       expect(ListeningSession.instance.sentenceRange, (start: 0, end: 4));
-      // The second sentence is already in the engine's queue while the first
+      expect(ListeningSession.instance.spokenTitleLength, 3);
+      // The next sentence is already in the engine's queue while the title
       // plays; its callbacks must not move the reader.
       await event({'type': 'range', 'id': second['id'], 'start': 0});
       await tester.pump();
       expect(ListeningSession.instance.sentenceRange, (start: 0, end: 4));
       // `done` alone advances: engines without `onRangeStart` never fire more
       // than this, and the next sentence is already playing when it lands.
-      await event({'type': 'done', 'id': first['id']});
+      await event({'type': 'done', 'id': title['id']});
       await tester.pump();
       expect(ListeningSession.instance.sentenceRange, (start: 4, end: 8));
       expect(spoken().map((c) => (c.arguments as Map)['text']), [
+        '第一章\n',
         '第一句。',
         '第二句。',
-        '第三句。',
       ]);
     } finally {
       await playback.close();

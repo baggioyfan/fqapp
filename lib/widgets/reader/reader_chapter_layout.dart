@@ -196,20 +196,35 @@ class ReaderContentBlock {
 
 /// Translates a TTS sentence range into layout display-text coordinates.
 ///
-/// TTS text is the body paragraphs (title stripped, images excluded) joined
-/// by '\n'; the layout blocks are `[title, ...body]` with image blocks
-/// consuming layout space only (placeholder + separator). Walking the
-/// blocks while tracking the TTS cursor aligns the two spaces exactly,
-/// including chapters with illustrations. A range landing on a paragraph
-/// separator clamps to the previous paragraph's end; a range with no
-/// overlap returns null.
+/// TTS text is the chapter title (when [spokenTitleLength] > 0) and the body
+/// paragraphs (title stripped, images excluded) joined by '\n'; the layout
+/// blocks are `[title, ...body]` with image blocks consuming layout space
+/// only (placeholder + separator). Walking the blocks while tracking the TTS
+/// cursor aligns the two spaces exactly, including chapters with
+/// illustrations. A range landing on a paragraph separator clamps to the
+/// previous paragraph's end; a range with no overlap returns null.
 ({int start, int end})? narrationLayoutRange(
   ReaderChapterLayout layout,
-  ({int start, int end}) ttsRange,
-) {
+  ({int start, int end}) ttsRange, {
+  int spokenTitleLength = 0,
+}) {
   var ttsCursor = 0;
   var layoutStart = -1;
   var layoutEnd = -1;
+  if (spokenTitleLength > 0 && layout.blocks.isNotEmpty) {
+    final titleBlock = layout.blocks[0];
+    final from = math.max(ttsRange.start, 0);
+    final to = math.min(ttsRange.end, spokenTitleLength);
+    if (to > from) {
+      final localStart = from.clamp(0, titleBlock.text.length);
+      final localEnd = to.clamp(localStart, titleBlock.text.length);
+      if (localEnd > localStart) {
+        layoutStart = titleBlock.start + localStart;
+        layoutEnd = titleBlock.start + localEnd;
+      }
+    }
+    ttsCursor = spokenTitleLength + 1; // '\n' separator after the title.
+  }
   for (var i = 1; i < layout.blocks.length; i++) {
     final block = layout.blocks[i];
     if (block.isImage) continue;
