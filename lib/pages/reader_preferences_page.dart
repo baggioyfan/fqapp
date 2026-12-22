@@ -697,6 +697,32 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   (value) => value.copyWith(showParagraphBubbles: enabled),
                 ),
               ),
+              _choiceRow(
+                label: '段评头像与图片',
+                choices: [
+                  _Choice(
+                    '自动',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.automatic,
+                  ),
+                  _Choice(
+                    '显示',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.show,
+                  ),
+                  _Choice(
+                    '隐藏',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.hide,
+                  ),
+                ],
+                onSelected: (index) => _apply(
+                  (value) => value.copyWith(
+                    paragraphCommentImageMode:
+                        ReaderParagraphCommentImageMode.values[index],
+                  ),
+                ),
+              ),
               _stepperRow(
                 label: '段评预加载条数',
                 value: _value.paragraphCommentCount,

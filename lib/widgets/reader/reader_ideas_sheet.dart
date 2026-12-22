@@ -52,6 +52,10 @@ class ReaderIdeasSheet extends StatefulWidget {
   /// the wire. Null hides the block entirely.
   final String? Function(int paraIndex)? quoteOf;
 
+  /// 为 true 时不构造头像与评论图片组件，避免发起网络请求与墨水屏刷屏负载。
+  final bool hideImages;
+  final ValueChanged<bool>? onHideImagesChanged;
+
   const ReaderIdeasSheet({
     super.key,
     required this.ideas,
@@ -63,6 +67,8 @@ class ReaderIdeasSheet extends StatefulWidget {
     this.authorId = '',
     this.loadAuthorId,
     this.quoteOf,
+    this.hideImages = false,
+    this.onHideImagesChanged,
   });
 
   @override
@@ -85,6 +91,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   String _loadError = '';
   String _moreError = '';
   late String _authorId = _accountId(widget.authorId);
+  late bool _hideImages = widget.hideImages;
   final ScrollController _scroll = ScrollController();
 
   Color get _textColor =>
@@ -121,6 +128,20 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     } catch (_) {
       // Comments can still be read without a verified author badge.
     }
+  }
+
+  @override
+  void didUpdateWidget(ReaderIdeasSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hideImages != widget.hideImages) {
+      _hideImages = widget.hideImages;
+    }
+  }
+
+  void _toggleHideImages() {
+    final next = !_hideImages;
+    setState(() => _hideImages = next);
+    widget.onHideImagesChanged?.call(next);
   }
 
   @override
@@ -295,6 +316,22 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
                     ),
                   ),
                 ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: IconButton(
+                      key: const Key('reader-ideas-toggle-media'),
+                      tooltip: _hideImages ? '显示头像和图片' : '隐藏头像和图片',
+                      onPressed: _toggleHideImages,
+                      color: _textColor,
+                      iconSize: 22,
+                      icon: Icon(
+                        _hideImages ? LucideIcons.image_off : LucideIcons.image,
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -320,7 +357,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   Widget _commentArea() {
     if (_loading) {
       // 骨架屏替掉光秃秃的转圈：形状照着评论行摆，减少加载完成时的跳动。
-      return _CommentSkeleton(mutedColor: _mutedColor);
+      return _CommentSkeleton(mutedColor: _mutedColor, hideImages: _hideImages);
     }
     if (_failed) {
       return Center(
@@ -388,6 +425,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             textColor: widget.preset.paraCommentTextColor,
             mutedColor: _mutedColor,
             mentionColor: widget.preset.paraCommentMentionColor,
+            hideImages: _hideImages,
             replyLoader: widget.replyLoader,
             pagedReplyLoader: widget.pagedReplyLoader,
           );
@@ -461,6 +499,7 @@ class _CommentRow extends StatefulWidget {
   final Future<CommentReplyPage> Function(BookComment comment, String? cursor)?
   pagedReplyLoader;
   final bool byBookAuthor;
+  final bool hideImages;
 
   const _CommentRow({
     super.key,
@@ -469,6 +508,7 @@ class _CommentRow extends StatefulWidget {
     required this.textColor,
     required this.mutedColor,
     required this.mentionColor,
+    this.hideImages = false,
     this.replyLoader,
     this.pagedReplyLoader,
   });
@@ -480,7 +520,12 @@ class _CommentRow extends StatefulWidget {
 class _CommentRowState extends State<_CommentRow>
     with AutomaticKeepAliveClientMixin {
   @override
-  bool get wantKeepAlive => _replies != null || _loading || _empty;
+  bool get wantKeepAlive =>
+      _replies != null ||
+      _loading ||
+      _empty ||
+      _revealImages ||
+      _revealedReplyKeys.isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -512,6 +557,8 @@ class _CommentRowState extends State<_CommentRow>
   /// ([BookComment.collapsedByServer])，以它为准并额外标注一行。
   static const _collapseChars = 160;
   bool _bodyExpanded = false;
+  bool _revealImages = false;
+  final Set<String> _revealedReplyKeys = <String>{};
 
   bool get _folded => widget.comment.collapsedByServer;
   bool get _long => widget.comment.text.length > _collapseChars;
@@ -539,13 +586,34 @@ class _CommentRowState extends State<_CommentRow>
   @override
   void didUpdateWidget(_CommentRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var keepAliveChanged = false;
     if (oldWidget.comment.id != widget.comment.id) {
+      _bodyExpanded = false;
+      _revealImages = false;
+      _revealedReplyKeys.clear();
       _replies = null;
       _failed = false;
       _empty = false;
       _loading = false;
       _collapsed = false;
+      keepAliveChanged = true;
+    } else {
+      if (!oldWidget.comment.collapsedByServer && _folded) {
+        _bodyExpanded = false;
+        _revealImages = false;
+        _revealedReplyKeys.clear();
+        _collapsed = true;
+        keepAliveChanged = true;
+      }
+      if (!oldWidget.hideImages && widget.hideImages) {
+        if (_revealImages || _revealedReplyKeys.isNotEmpty) {
+          keepAliveChanged = true;
+        }
+        _revealImages = false;
+        _revealedReplyKeys.clear();
+      }
     }
+    if (keepAliveChanged) updateKeepAlive();
   }
 
   Future<void> _toggleReplies() async {
@@ -719,6 +787,7 @@ class _CommentRowState extends State<_CommentRow>
         ? comment.dateSuffixText
         : comment.paragraphTime();
     final metaStyle = TextStyle(color: mutedColor, fontSize: 12.5, height: 1.3);
+    final bodyVisible = !_folded || _bodyExpanded;
     // 官方 `permission_executed_by`：被管理员隐藏的评论只留一行态，不再展示正文。
     // 列表接口不会回「已删除」的评论，所以这里没有对应的已删形态。
     if (comment.hiddenByPermission) {
@@ -728,12 +797,14 @@ class _CommentRowState extends State<_CommentRow>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _IdeaAvatar(
-              url: comment.userAvatar,
-              size: 32,
-              mutedColor: mutedColor,
-            ),
-            const SizedBox(width: 8),
+            if (!widget.hideImages) ...[
+              _IdeaAvatar(
+                url: comment.userAvatar,
+                size: 32,
+                mutedColor: mutedColor,
+              ),
+              const SizedBox(width: 8),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -765,12 +836,14 @@ class _CommentRowState extends State<_CommentRow>
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _IdeaAvatar(
-            url: comment.userAvatar,
-            size: 32,
-            mutedColor: mutedColor,
-          ),
-          const SizedBox(width: 8),
+          if (!widget.hideImages) ...[
+            _IdeaAvatar(
+              url: comment.userAvatar,
+              size: 32,
+              mutedColor: mutedColor,
+            ),
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -827,7 +900,17 @@ class _CommentRowState extends State<_CommentRow>
                   GestureDetector(
                     key: ValueKey('reader_ideas_expand_${comment.id}'),
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() => _bodyExpanded = !_bodyExpanded),
+                    onTap: () {
+                      setState(() {
+                        _bodyExpanded = !_bodyExpanded;
+                        if (_folded && !_bodyExpanded) {
+                          _revealImages = false;
+                          _revealedReplyKeys.clear();
+                          _collapsed = true;
+                        }
+                      });
+                      if (_folded && !_bodyExpanded) updateKeepAlive();
+                    },
                     child: Padding(
                       padding: const EdgeInsets.only(top: 3),
                       child: Text(
@@ -836,9 +919,20 @@ class _CommentRowState extends State<_CommentRow>
                       ),
                     ),
                   ),
-                if (comment.imageUrls.isNotEmpty) ...[
+                if (bodyVisible && comment.imageUrls.isNotEmpty) ...[
                   if (comment.text.isNotEmpty) const SizedBox(height: 8),
-                  CommentImages(imageUrls: comment.imageUrls),
+                  if (!widget.hideImages || _revealImages)
+                    CommentImages(imageUrls: comment.imageUrls)
+                  else
+                    _HiddenImagesPlaceholder(
+                      key: ValueKey('reader_ideas_hidden_images_${comment.id}'),
+                      count: comment.imageUrls.length,
+                      mutedColor: mutedColor,
+                      onTap: () {
+                        setState(() => _revealImages = true);
+                        updateKeepAlive();
+                      },
+                    ),
                 ],
                 if (_replies case final CommentReplyPage loaded
                     when !_collapsed) ...[
@@ -851,6 +945,12 @@ class _CommentRowState extends State<_CommentRow>
                     textColor: textColor,
                     mutedColor: mutedColor,
                     mentionColor: widget.mentionColor,
+                    hideImages: widget.hideImages,
+                    revealedReplyKeys: _revealedReplyKeys,
+                    onRevealReplyImages: (replyKey) {
+                      setState(() => _revealedReplyKeys.add(replyKey));
+                      updateKeepAlive();
+                    },
                   ),
                   if (loaded.hasMore && widget.pagedReplyLoader != null)
                     TextButton(
@@ -993,6 +1093,9 @@ class _ReplyList extends StatelessWidget {
   final Color textColor;
   final Color mutedColor;
   final Color mentionColor;
+  final bool hideImages;
+  final Set<String> revealedReplyKeys;
+  final ValueChanged<String> onRevealReplyImages;
 
   const _ReplyList({
     super.key,
@@ -1002,6 +1105,9 @@ class _ReplyList extends StatelessWidget {
     required this.textColor,
     required this.mutedColor,
     required this.mentionColor,
+    required this.hideImages,
+    required this.revealedReplyKeys,
+    required this.onRevealReplyImages,
   });
 
   @override
@@ -1014,16 +1120,26 @@ class _ReplyList extends StatelessWidget {
         // 这样上下与日期/正文的空隙可以精确对齐。
         for (var i = 0; i < page.replies.length; i++) ...[
           if (i > 0) const SizedBox(height: 10),
-          _ReplyTile(
-            reply: page.replies[i],
-            targetLabel: page.replies[i].replyTargetLabel(
-              commentAuthor,
-              commentAuthorId: commentAuthorId,
-              loadedReplies: page.replies,
-            ),
-            textColor: textColor,
-            mutedColor: mutedColor,
-            mentionColor: mentionColor,
+          Builder(
+            builder: (context) {
+              final reply = page.replies[i];
+              final replyKey = reply.id.isNotEmpty ? reply.id : 'idx_$i';
+              return _ReplyTile(
+                reply: reply,
+                replyKey: replyKey,
+                targetLabel: reply.replyTargetLabel(
+                  commentAuthor,
+                  commentAuthorId: commentAuthorId,
+                  loadedReplies: page.replies,
+                ),
+                textColor: textColor,
+                mutedColor: mutedColor,
+                mentionColor: mentionColor,
+                hideImages: hideImages,
+                imagesRevealed: revealedReplyKeys.contains(replyKey),
+                onRevealImages: () => onRevealReplyImages(replyKey),
+              );
+            },
           ),
         ],
       ],
@@ -1033,17 +1149,25 @@ class _ReplyList extends StatelessWidget {
 
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
+  final String replyKey;
   final String targetLabel;
   final Color textColor;
   final Color mutedColor;
   final Color mentionColor;
+  final bool hideImages;
+  final bool imagesRevealed;
+  final VoidCallback onRevealImages;
 
   const _ReplyTile({
     required this.reply,
+    required this.replyKey,
     required this.targetLabel,
     required this.textColor,
     required this.mutedColor,
     required this.mentionColor,
+    required this.hideImages,
+    required this.imagesRevealed,
+    required this.onRevealImages,
   });
 
   @override
@@ -1053,13 +1177,15 @@ class _ReplyTile extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _IdeaAvatar(
-          key: ValueKey('reader_reply_avatar_${reply.id}'),
-          url: reply.userAvatar,
-          size: 32,
-          mutedColor: mutedColor,
-        ),
-        const SizedBox(width: 8),
+        if (!hideImages) ...[
+          _IdeaAvatar(
+            key: ValueKey('reader_reply_avatar_${reply.id}'),
+            url: reply.userAvatar,
+            size: 32,
+            mutedColor: mutedColor,
+          ),
+          const SizedBox(width: 8),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1095,7 +1221,13 @@ class _ReplyTile extends StatelessWidget {
                   style: TextStyle(color: textColor, fontSize: 16, height: 1.5),
                   children: [
                     TextSpan(
-                      text: reply.text.isEmpty ? targetLabel : '$targetLabel：',
+                      text:
+                          reply.text.isEmpty &&
+                              (!hideImages ||
+                                  imagesRevealed ||
+                                  reply.imageUrls.isEmpty)
+                          ? targetLabel
+                          : '$targetLabel：',
                       style: TextStyle(color: mentionColor),
                     ),
                     if (reply.text.isNotEmpty)
@@ -1109,12 +1241,54 @@ class _ReplyTile extends StatelessWidget {
               ),
               if (reply.imageUrls.isNotEmpty) ...[
                 const SizedBox(height: 6),
-                CommentImages(imageUrls: reply.imageUrls),
+                if (!hideImages || imagesRevealed)
+                  CommentImages(imageUrls: reply.imageUrls)
+                else
+                  _HiddenImagesPlaceholder(
+                    key: ValueKey('reader_reply_hidden_images_$replyKey'),
+                    count: reply.imageUrls.length,
+                    mutedColor: mutedColor,
+                    onTap: onRevealImages,
+                  ),
               ],
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 隐藏图片模式下的轻量纯文本占位：零网络请求、无边框阴影，单条点击可按需展开。
+class _HiddenImagesPlaceholder extends StatelessWidget {
+  final int count;
+  final Color mutedColor;
+  final VoidCallback onTap;
+
+  const _HiddenImagesPlaceholder({
+    super.key,
+    required this.count,
+    required this.mutedColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final label = '[$count 张图片已隐藏，点击查看]';
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Text(
+            label,
+            style: TextStyle(color: mutedColor, fontSize: 13.5, height: 1.4),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1204,9 +1378,10 @@ class _ParagraphQuote extends StatelessWidget {
 /// `FakeReaderLoadingFragment`），不是一个居中的转圈：形状对得上，加载完成
 /// 时列表不会整块跳动。
 class _CommentSkeleton extends StatelessWidget {
-  const _CommentSkeleton({required this.mutedColor});
+  const _CommentSkeleton({required this.mutedColor, this.hideImages = false});
 
   final Color mutedColor;
+  final bool hideImages;
 
   @override
   Widget build(BuildContext context) {
@@ -1230,12 +1405,17 @@ class _CommentSkeleton extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(color: bar, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
+                if (!hideImages) ...[
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: bar,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

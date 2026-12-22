@@ -17,6 +17,12 @@ enum ReaderScrollChapterMode { replace, joined }
 
 enum ReaderDialogueHighlightStyle { automatic, background, underline }
 
+/// 段评头像与评论图片显示策略：
+/// - [automatic]：墨水屏默认隐藏（零网络请求、减少残影与刷屏负载），普通设备默认显示
+/// - [show]：始终显示头像和图片
+/// - [hide]：始终隐藏头像和图片
+enum ReaderParagraphCommentImageMode { automatic, show, hide }
+
 /// Compact mode keeps one footer; detailed mode also shows book/chapter data.
 /// Note: 兼容旧开关的迁移见 .agents/notes/implemented/feature/2026-10-15-reader-info-modes.md
 enum ReaderInfoMode { hidden, compact, detailed }
@@ -147,6 +153,8 @@ class ReaderPreferences {
   static const _showParagraphBubblesKey = 'reader_show_paragraph_bubbles';
   static const _paragraphCommentCountKey = 'reader_paragraph_comment_count';
   static const _commentReplyBatchCountKey = 'reader_comment_reply_batch_count';
+  static const _paragraphCommentImageModeKey =
+      'reader_paragraph_comment_image_mode';
   static const _showVideoButtonKey = 'reader_show_video_button';
   static const _videoChapterSyncKey = 'reader_video_chapter_sync';
   static const _desktopSidebarOpenKey = 'reader_desktop_sidebar_open';
@@ -264,6 +272,17 @@ class ReaderPreferences {
   final bool showParagraphBubbles;
   final int paragraphCommentCount;
   final int commentReplyBatchCount;
+  final ReaderParagraphCommentImageMode paragraphCommentImageMode;
+
+  /// 段评头像与评论图片是否按隐藏模式渲染：
+  /// [ReaderParagraphCommentImageMode.automatic] 下墨水屏默认隐藏，其余默认显示。
+  bool hideParagraphCommentImagesFor(ReaderThemePreset preset) =>
+      switch (paragraphCommentImageMode) {
+        ReaderParagraphCommentImageMode.automatic =>
+          preset == ReaderThemePreset.eink,
+        ReaderParagraphCommentImageMode.hide => true,
+        ReaderParagraphCommentImageMode.show => false,
+      };
   final bool showVideoButton;
   final bool videoChapterSync;
   final bool desktopSidebarOpen;
@@ -312,6 +331,7 @@ class ReaderPreferences {
     this.showParagraphBubbles = true,
     this.paragraphCommentCount = 20,
     this.commentReplyBatchCount = 5,
+    this.paragraphCommentImageMode = ReaderParagraphCommentImageMode.automatic,
     this.showVideoButton = true,
     this.videoChapterSync = true,
     this.desktopSidebarOpen = true,
@@ -371,6 +391,7 @@ class ReaderPreferences {
     bool? showParagraphBubbles,
     int? paragraphCommentCount,
     int? commentReplyBatchCount,
+    ReaderParagraphCommentImageMode? paragraphCommentImageMode,
     bool? showVideoButton,
     bool? videoChapterSync,
     bool? desktopSidebarOpen,
@@ -435,6 +456,8 @@ class ReaderPreferences {
           paragraphCommentCount ?? this.paragraphCommentCount,
       commentReplyBatchCount:
           commentReplyBatchCount ?? this.commentReplyBatchCount,
+      paragraphCommentImageMode:
+          paragraphCommentImageMode ?? this.paragraphCommentImageMode,
       showVideoButton: showVideoButton ?? this.showVideoButton,
       videoChapterSync: videoChapterSync ?? this.videoChapterSync,
       desktopSidebarOpen: desktopSidebarOpen ?? this.desktopSidebarOpen,
@@ -499,6 +522,7 @@ class ReaderPreferences {
       showParagraphBubbles: showParagraphBubbles,
       paragraphCommentCount: paragraphCommentCount.clamp(1, 50),
       commentReplyBatchCount: commentReplyBatchCount.clamp(1, 50),
+      paragraphCommentImageMode: paragraphCommentImageMode,
       showVideoButton: showVideoButton,
       videoChapterSync: videoChapterSync,
       desktopSidebarOpen: desktopSidebarOpen,
@@ -602,6 +626,11 @@ class ReaderPreferences {
           (_number(preferences, _paragraphCommentCountKey) ?? 20).round(),
       commentReplyBatchCount:
           (_number(preferences, _commentReplyBatchCountKey) ?? 5).round(),
+      paragraphCommentImageMode: _readerEnum(
+        ReaderParagraphCommentImageMode.values,
+        preferences.get(_paragraphCommentImageModeKey),
+        ReaderParagraphCommentImageMode.automatic,
+      ),
       showVideoButton: _boolean(preferences, _showVideoButtonKey) ?? true,
       videoChapterSync: _boolean(preferences, _videoChapterSyncKey) ?? true,
       desktopSidebarOpen: _boolean(preferences, _desktopSidebarOpenKey) ?? true,
@@ -701,6 +730,10 @@ class ReaderPreferences {
       preferences.setInt(
         _commentReplyBatchCountKey,
         value.commentReplyBatchCount,
+      ),
+      preferences.setString(
+        _paragraphCommentImageModeKey,
+        value.paragraphCommentImageMode.name,
       ),
       preferences.setBool(_showVideoButtonKey, value.showVideoButton),
       preferences.setBool(_videoChapterSyncKey, value.videoChapterSync),

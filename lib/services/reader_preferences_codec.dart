@@ -27,3 +27,6 @@ String _string(SharedPreferences preferences, String key) {
   final value = preferences.get(key);
   return value is String ? value : '';
 }
+
+T _readerEnum<T extends Enum>(List<T> values, Object? raw, T fallback) =>
+    values.where((value) => value.name == raw).firstOrNull ?? fallback;

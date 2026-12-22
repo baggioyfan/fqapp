@@ -222,6 +222,7 @@ class _ReaderMoreSettingsSheetState
           onChanged: (on) =>
               _apply((p) => p.copyWith(showParagraphBubbles: on)),
         ),
+        _paragraphCommentImageModeRow(),
         ReaderSettingsSwitchRow(
           key: const ValueKey('reader-dialogue-highlight'),
           label: '正文对话高亮',
@@ -274,6 +275,27 @@ class _ReaderMoreSettingsSheetState
       ),
     );
   }
+
+  Widget _paragraphCommentImageModeRow() => ReaderSettingsRow(
+    label: '段评图片',
+    child: ReaderSettingsChipRow(
+      children: [
+        for (final mode in ReaderParagraphCommentImageMode.values)
+          ReaderSettingsChip(
+            key: ValueKey('reader-comment-image-mode-${mode.name}'),
+            label: switch (mode) {
+              ReaderParagraphCommentImageMode.automatic => '自动',
+              ReaderParagraphCommentImageMode.show => '显示',
+              ReaderParagraphCommentImageMode.hide => '隐藏',
+            },
+            selected: value.paragraphCommentImageMode == mode,
+            onTap: () => _apply(
+              (current) => current.copyWith(paragraphCommentImageMode: mode),
+            ),
+          ),
+      ],
+    ),
+  );
 
   Widget _dialogueStyleRow() => ReaderSettingsRow(
     label: '对话样式',
