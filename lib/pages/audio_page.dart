@@ -1207,7 +1207,6 @@ class _AudioPageState extends State<AudioPage> {
             onPressed: () => c._openChapter(
               c._index,
               restoreHistory: true,
-              toneId: c._toneId,
               // 用户点「重新播放」通常是因为源过期/取流失败，必须重取地址，
               // 复用旧 URL 会立刻再失败一次。
               refreshSource: true,

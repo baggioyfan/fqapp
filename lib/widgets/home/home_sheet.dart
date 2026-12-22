@@ -147,12 +147,14 @@ Future<T?> showHomeSheet<T>({
   EdgeInsetsGeometry contentPadding = const EdgeInsets.fromLTRB(20, 4, 20, 16),
   bool showHandle = true,
   Key? scrollKey,
+  bool useRootNavigator = false,
 }) {
   final palette = HomePalette.of(context);
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    useRootNavigator: useRootNavigator,
     backgroundColor: homeSheetColor(palette),
     clipBehavior: Clip.antiAlias,
     shape: homeSheetShape(palette, top: HomeSheetFrame.radius),

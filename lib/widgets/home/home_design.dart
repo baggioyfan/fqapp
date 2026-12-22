@@ -7,6 +7,10 @@ import '../../services/app_theme.dart';
 class HomePalette {
   static const accent = Color(0xFFEF5038);
   static const accentStrong = Color(0xFFC73D29);
+
+  /// 品牌强调色（墨水屏退化为纯黑），供新组件按上下文取色。
+  static Color accentOf(BuildContext context) =>
+      HomePalette.of(context).eink ? Colors.black : accent;
   final bool dark;
 
   /// #15/#9：墨水屏时所有纸面 / 文字 / 线条退化为纯黑白。accent 静态常量

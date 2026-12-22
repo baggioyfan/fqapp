@@ -26,10 +26,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/audio_extra.dart';
 import '../services/app_theme.dart';
 import '../services/app_style_tokens.dart';
 import '../services/audio_preferences.dart';
+import '../services/audio_tone_catalog.dart';
+import '../widgets/audio/default_voice_sheet.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/native_player.dart';
@@ -72,6 +73,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(AudioToneCatalog.instance.load());
     if (isWindowsDesktop) DesktopShellState.enterSettings();
   }
 
@@ -160,6 +162,7 @@ class _SettingsPageState extends State<SettingsPage> {
         subtitle: '默认音色、后台播放与系统朗读',
         items: [
           _defaultVoiceItem(),
+          _defaultRateItem(),
           _backgroundAudioItem(),
           if (!isDesktopHost) _audioRateEngineItem(),
           SettingsItem(
@@ -443,6 +446,36 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  SettingsItem _defaultVoiceItem() => SettingsItem(
+    icon: CupertinoIcons.headphones,
+    title: '默认音色',
+    trailingBuilder: (context) => ListenableBuilder(
+      listenable: AudioPreferences.instance.defaultVoice,
+      builder: (context, _) => _DefaultVoiceTrailing(
+        label: AudioPreferences.instance.defaultVoice.value.label,
+      ),
+    ),
+    onTap: (context, _) => unawaited(_pickDefaultVoice(context)),
+  );
+
+  Future<void> _pickDefaultVoice(BuildContext context) async {
+    final current = AudioPreferences.instance.defaultVoice.value;
+    final picked = await showDefaultVoicePicker(
+      context: context,
+      selected: current,
+    );
+    if (!context.mounted || picked == null || picked == current) return;
+    try {
+      await AudioPreferences.instance.setDefaultVoice(picked);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('默认音色保存失败，请重试')));
+      }
+    }
+  }
+
   SettingsItem _hapticsItem() => SettingsItem(
     icon: CupertinoIcons.waveform,
     title: '振动反馈',
@@ -648,29 +681,27 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ── 听书 ──────────────────────────────────────────────────────────────
 
-  /// 全局默认音色。章节里显式指定的音色优先，这里只在没有指定、或自动
-  /// 排序生效时兜底（见 `audio_extra.dart` 的 `rankListeningVoices`）。
-  SettingsItem _defaultVoiceItem() => SettingsItem(
-    icon: CupertinoIcons.headphones,
-    title: '默认音色',
-    rowBuilder: (context) => ValueListenableBuilder<DefaultListeningVoice>(
-      valueListenable: AudioPreferences.instance.defaultVoice,
-      builder: (context, value, _) => GlassSettingMenu<DefaultListeningVoice>(
-        icon: CupertinoIcons.headphones,
-        label: '默认音色',
+  SettingsItem _defaultRateItem() => SettingsItem(
+    icon: CupertinoIcons.speedometer,
+    title: '默认倍速',
+    rowBuilder: (context) => ValueListenableBuilder<double>(
+      valueListenable: AudioPreferences.instance.defaultRate,
+      builder: (context, value, _) => GlassSettingMenu<double>(
+        icon: CupertinoIcons.speedometer,
+        label: '默认倍速',
         value: value,
         options: {
-          for (final voice in DefaultListeningVoice.values) voice: voice.label,
+          for (final rate in AudioPreferences.playbackRates) rate: '${rate}x',
         },
         reduceMotion: MediaQuery.disableAnimationsOf(context),
-        onChanged: (voice) async {
+        onChanged: (rate) async {
           try {
-            await AudioPreferences.instance.setDefaultVoice(voice);
+            await AudioPreferences.instance.setDefaultRate(rate);
           } catch (_) {
             if (context.mounted) {
               ScaffoldMessenger.of(
                 context,
-              ).showSnackBar(const SnackBar(content: Text('默认音色保存失败，请重试')));
+              ).showSnackBar(const SnackBar(content: Text('默认倍速保存失败，请重试')));
             }
           }
         },
@@ -813,6 +844,37 @@ class _SettingsPageState extends State<SettingsPage> {
         ).showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
       }
     }
+  }
+}
+
+class _DefaultVoiceTrailing extends StatelessWidget {
+  final String label;
+
+  const _DefaultVoiceTrailing({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final maxWidth = (MediaQuery.sizeOf(context).width * 0.38).clamp(
+      72.0,
+      180.0,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: palette.muted),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
+      ],
+    );
   }
 }
 

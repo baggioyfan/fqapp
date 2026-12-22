@@ -25,6 +25,42 @@ void main() {
     );
   });
 
+  test('a concrete default tone outside the legacy groups ranks first', () {
+    const tones = AudioToneSet(
+      ttsTones: [
+        AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+        AudioTone(id: '1', title: '甜美少女音'),
+        AudioTone(id: '74', title: '成熟大叔音升级版'),
+        AudioTone(id: '5', title: '开朗青年音'),
+      ],
+    );
+    final ids = tones
+        .listeningTones(
+          const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+        )
+        .map((tone) => tone.id);
+    expect(ids, ['1', '96', '74']);
+  });
+
+  test(
+    'a missing concrete default tone falls back without inventing an id',
+    () {
+      const tones = AudioToneSet(
+        ttsTones: [
+          AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          AudioTone(id: '5', title: '开朗青年音'),
+          AudioTone(id: '74', title: '成熟大叔音升级版'),
+        ],
+      );
+      final ids = tones
+          .listeningTones(
+            const DefaultVoicePreference.tone(toneId: '6', title: '温柔淑女音'),
+          )
+          .map((tone) => tone.id);
+      expect(ids, ['96', '74']);
+    },
+  );
+
   test('ranked voices recognize short server labels and upgrade badges', () {
     const tones = AudioToneSet(
       ttsTones: [

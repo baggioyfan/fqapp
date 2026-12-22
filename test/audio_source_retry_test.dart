@@ -113,7 +113,7 @@ void main() {
     tester,
   ) async {
     await AudioPreferences.instance.setDefaultVoice(
-      DefaultListeningVoice.matureClassic,
+      const DefaultVoicePreference.tone(toneId: '64', title: '成熟大叔音'),
     );
     _sourceResponse = (request) async {
       final tone = request.url.queryParameters['tone_id'];
@@ -741,6 +741,217 @@ void main() {
     expect(timePointAttempts['3'], 1, reason: '合法空时间轴是终态，不进入周期恢复');
     expect(subtitleAttempts['3'], 1, reason: '合法空字幕也是终态，不进入周期恢复');
   });
+
+  testWidgets('missing default tone falls back without requesting that id', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+            AudioTone(id: '74', title: '成熟大叔音升级版'),
+            AudioTone(id: '5', title: '开朗青年音'),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
+      '96',
+    ], reason: '当前书没有默认音色 1 时按原有自动顺序回退，不能盲发 1');
+  });
+
+  testWidgets('an explicit tone stays ahead of the global default', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      initialToneId: '96',
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
+      '96',
+    ], reason: '显式手选音色优先于全局默认');
+  });
+
+  testWidgets('late metadata switches to the newly ranked concrete default', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    final extras = Completer<AudioExtras>();
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      if (tone == '0') {
+        return _json({'code': 101000, 'message': 'NO_THIS_TONE'}, 200);
+      }
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      voicesLoader: () async => const [AudioVoice(id: '64', label: '成熟大叔音')],
+      extrasLoader: (_) => extras.future,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
+      '0',
+      '64',
+    ]);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    extras.complete(
+      const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '64', title: '成熟大叔音'),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () =>
+          players.any(
+            (player) =>
+                player.isPlaying &&
+                player.calls.contains('create:https://cdn.example/1-1.m4a'),
+          ) &&
+          players.any(
+            (player) =>
+                player.isCreated &&
+                player.calls.contains('create:https://cdn.example/2-1.m4a'),
+          ),
+    );
+    expect(
+      _sourceRequests.map(
+        (url) => '${url.pathSegments.last}:${url.queryParameters['tone_id']}',
+      ),
+      containsAll(['1:1', '2:1']),
+      reason: '当前 64 虽是旧自动组音色，晚到的具体默认 1 仍应切过去',
+    );
+  });
+
+  testWidgets('retry keeps automatic mode after the default tone changes', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '6', title: '温柔淑女音'),
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), ['1']);
+    players.first.emitPosition(const Duration(seconds: 12));
+    players.first.errors.add(
+      const NativePlaybackException(
+        'Playback failed',
+        errorCode: 2004,
+        httpStatusCode: 403,
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => tester.any(find.byKey(const ValueKey('audio-retry'))),
+    );
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '6', title: '温柔淑女音'),
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey('audio-retry')));
+    await tester.tap(find.byKey(const ValueKey('audio-retry')));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
+      '1',
+      '6',
+    ], reason: '重试不能把自动模式钉死在此前解析到的音色 1');
+    expect(players.last.position, const Duration(seconds: 12));
+  });
 }
 
 Map<String, dynamic> _playinfoPayload(
@@ -772,6 +983,7 @@ Widget _app(
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
+  Future<List<AudioVoice>> Function()? voicesLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
   ControlledNativePlayer Function()? playerFactory,
@@ -783,7 +995,8 @@ Widget _app(
     title: '测试听书',
     chapters: chapters ?? [Chapter(itemId: '1', title: '第1章', volumeName: '')],
     historyStore: ControlledReaderStore(),
-    voicesLoader: () async => const [AudioVoice(id: '1', label: '音色一')],
+    voicesLoader:
+        voicesLoader ?? () async => const [AudioVoice(id: '1', label: '音色一')],
     extrasLoader: extrasLoader ?? (_) async => extras,
     subtitleLoader: subtitleLoader ?? (_, _) async => SubtitleTrack.empty,
     timePointLoader: timePointLoader ?? (_, _) async => AudioTimeTrack.empty,
@@ -805,6 +1018,7 @@ Future<void> _mount(
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
+  Future<List<AudioVoice>> Function()? voicesLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
   ControlledNativePlayer Function()? playerFactory,
@@ -823,6 +1037,7 @@ Future<void> _mount(
       initialToneId: initialToneId,
       extras: extras,
       extrasLoader: extrasLoader,
+      voicesLoader: voicesLoader,
       subtitleLoader: subtitleLoader,
       timePointLoader: timePointLoader,
       playerFactory: playerFactory,
