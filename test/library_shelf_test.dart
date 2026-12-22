@@ -207,6 +207,115 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('五频道单位与动词区分，短剧/漫剧不把单集进度当整剧进度，漫剧旧 video 收藏能匹配 manju 历史', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        // 1) 漫剧：第 93/93 集看到 97%（>=95%）→ 已看完（不显示第93章 · 97%）。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manju-done',
+            seriesId: 'manju-done',
+            title: '女帝闺女漫剧',
+            cover: '',
+            author: '',
+            badge: '漫剧',
+            ep: '全93集',
+            kind: 'manju',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manju-done',
+          'seriesId': 'manju-done',
+          'kind': 'manju',
+          'title': '女帝闺女漫剧',
+          'episode': 92,
+          'progress': 0.97,
+          'time': DateTime.now().millisecondsSinceEpoch,
+        });
+
+        // 2) 漫剧：旧移动端收藏误存为 kind='video'，播放历史是 kind='manju'，
+        //    第 134/134 集看到 10% → 未看完，显示「第134集 · 共134集」，绝不显示 10%。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manju-mid',
+            seriesId: 'manju-mid',
+            title: '机械飞升第二季',
+            cover: '',
+            author: '',
+            badge: '短剧',
+            ep: '全134集',
+            kind: 'video',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manju-mid',
+          'seriesId': 'manju-mid',
+          'kind': 'manju',
+          'title': '机械飞升第二季',
+          'episode': 133,
+          'progress': 0.10,
+          'time': DateTime.now().millisecondsSinceEpoch - 1000,
+        });
+
+        // 3) 听书：最后一章看到 95% → 共20章·已听完。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'audio-done',
+            title: '有声书',
+            cover: '',
+            author: '',
+            badge: '',
+            ep: '',
+            kind: 'audio',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'audio-done',
+          'kind': 'audio',
+          'title': '有声书',
+          'episode': 19,
+          'chapterCount': 20,
+          'progress': 0.95,
+          'time': DateTime.now().millisecondsSinceEpoch - 2000,
+        });
+
+        // 4) 漫画：第 10/10 话第 1 页 → 第10话 · 共10话（单位「话」）。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manga-mid',
+            title: '测试漫画',
+            cover: '',
+            author: '',
+            badge: '',
+            ep: '',
+            kind: 'manga',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manga-mid',
+          'kind': 'manga',
+          'title': '测试漫画',
+          'episode': 9,
+          'chapterCount': 10,
+          'progress': 0.90,
+          'time': DateTime.now().millisecondsSinceEpoch - 3000,
+        });
+      });
+
+      await pumpReaderWidget(tester, _app());
+      await pumpReaderAndSettle(tester);
+
+      expect(find.text('共93集·已看完'), findsWidgets);
+      expect(find.text('第93章 · 97%'), findsNothing);
+      expect(find.text('第134集 · 共134集'), findsWidgets);
+      expect(find.text('第134章 · 10%'), findsNothing);
+      expect(find.text('10%'), findsNothing);
+      expect(find.text('共20章·已听完'), findsWidgets);
+      expect(find.text('第10话 · 共10话'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('书架按最近阅读排序，没有阅读记录的按加入时间', (tester) async {
       // 列表模式在宽屏会排成多列；收窄到单列后按 dy 比较顺序。
       await tester.binding.setSurfaceSize(const Size(400, 800));

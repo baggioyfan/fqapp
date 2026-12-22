@@ -832,6 +832,8 @@ class InlineVideoPlayback {
       'episodeId': episodes[index].itemId,
       'chapterId': episodes[index].itemId,
       if (episodes[index].hasKnownIndex) 'episode': index,
+      if (hasCompleteEpisodeCatalogue(episodes))
+        'chapterCount': episodes.length,
       // 听书页只回传集内进度，总长未知：progress 置 0，续看按 position。
       'progress': 0.0,
       'position': positionMs / 1000,
@@ -1006,7 +1008,7 @@ class InlineVideoPlayback {
           return;
         }
         playing.value = false;
-        unawaited(_persistProgress());
+        unawaited(_persistProgress(completed: true));
       }),
       player.errorStream.listen((failure) {
         if (_current(generation, player)) unawaited(_fail(failure));
@@ -1213,8 +1215,9 @@ class InlineVideoPlayback {
     MediaItem series,
     String contentId,
     int index,
-    NativePlayer player,
-  ) {
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -1224,6 +1227,11 @@ class InlineVideoPlayback {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
       'id': contentId,
       'kind': series.kind,
@@ -1233,7 +1241,10 @@ class InlineVideoPlayback {
       'episodeId': _episodes[index].itemId,
       'chapterId': _episodes[index].itemId,
       if (_episodes[index].hasKnownIndex) 'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      if (hasCompleteEpisodeCatalogue(_episodes))
+        'chapterCount': _episodes.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
@@ -1245,7 +1256,7 @@ class InlineVideoPlayback {
   /// Saves the current episode once. Only an episode that actually produced a
   /// frame may write: `create` completing is not a usable video, and the
   /// previous resume entry must survive a failed start.
-  Future<void> _persistProgress() {
+  Future<void> _persistProgress({bool completed = false}) {
     final player = _player;
     final index = _activeIndex;
     final series = _active;
@@ -1254,7 +1265,7 @@ class InlineVideoPlayback {
         series == null ||
         index >= _episodes.length ||
         !_hasDisplayed ||
-        !_progressDirty) {
+        (!_progressDirty && !completed)) {
       return Future<void>.value();
     }
     final contentId = series.seriesId ?? series.id;
@@ -1262,6 +1273,8 @@ class InlineVideoPlayback {
     // when a picker backgrounds the app after another player saved progress.
     // Playback or an explicit seek makes this session writable again.
     _progressDirty = false;
-    return _history.save(_historyEntry(series, contentId, index, player));
+    return _history.save(
+      _historyEntry(series, contentId, index, player, completed: completed),
+    );
   }
 }

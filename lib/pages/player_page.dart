@@ -2049,7 +2049,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Completion must persist even when there is no next episode or a
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
-        unawaited(_persistProgress());
+        unawaited(_persistProgress(completed: true));
         if (_paging) {
           _pendingCompletion = generation;
           return;
@@ -2075,7 +2075,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  Map<String, dynamic> _historyEntry(int index, NativePlayer player) {
+  Map<String, dynamic> _historyEntry(
+    int index,
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -2085,6 +2089,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
       'id': widget.bookId,
       'kind': _historyKind,
@@ -2096,7 +2105,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // 目录序号未知时不写 episode：写进去等于告诉别的设备「这是第 N 集」，
       // 换机续播会跳到错集。身份与秒数仍然照常往返。
       if (widget.eps[index].hasKnownIndex) 'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      if (hasCompleteEpisodeCatalogue(widget.eps))
+        'chapterCount': widget.eps.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
@@ -2111,7 +2123,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// （`br3/p0.java:47` -> `video/d.java:56-58`）。
   // Note: 已看标记曾挂首帧，2026-09-27 对齐官方保存点 —
   // 见 .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
-  Future<void> _persistProgress({bool markWatched = true}) {
+  Future<void> _persistProgress({
+    bool markWatched = true,
+    bool completed = false,
+  }) {
     final player = _player;
     final index = _activeIndex;
     if (player == null || index == null || !_hasDisplayed) {
@@ -2120,7 +2135,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (markWatched) unawaited(_markWatched(index));
     // Capture identity and progress before any await. All writes (including a
     // new episode's history entry) share this queue to preserve their order.
-    final history = _historyEntry(index, player);
+    final history = _historyEntry(index, player, completed: completed);
     final seconds =
         _watchTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _watchTime.reset();

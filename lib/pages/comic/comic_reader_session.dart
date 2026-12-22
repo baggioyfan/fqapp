@@ -303,6 +303,15 @@ extension _ComicReaderSession on _ComicReaderPageState {
       final page = position.floor().clamp(0, _images.length - 1);
       if (_readyImages.contains(page)) _lastPosition = position;
     }
+    final page = _lastPosition.clamp(0.0, _images.length.toDouble());
+    final isLastChapter = _chapterIndex >= widget.chapters.length - 1;
+    final pagedLastPage =
+        _pagedMode && isLastChapter && page >= _images.length - 1;
+    final completed =
+        pagedLastPage ||
+        (isLastChapter &&
+            _images.isNotEmpty &&
+            page / _images.length >= 0.95);
     await _history.save({
       'id': widget.bookId,
       'bookId': widget.bookId,
@@ -311,13 +320,16 @@ extension _ComicReaderSession on _ComicReaderPageState {
       'cover': widget.cover,
       'chapterId': _chapter.itemId,
       'episode': _chapterIndex,
-      'position': _lastPosition,
+      'chapterCount': widget.chapters.length,
+      'position': page,
       'maxScroll': _images.length.toDouble(),
       'positionUnit': 'comic-page',
-      'progress':
-          ((_chapterIndex + _lastPosition / _images.length) /
-                  widget.chapters.length)
-              .clamp(0.0, 1.0),
+      'progress': pagedLastPage
+          ? 1.0
+          : ((_chapterIndex + page / _images.length) /
+                    widget.chapters.length)
+                .clamp(0.0, 1.0),
+      if (completed) 'completed': true,
       'time': DateTime.now().millisecondsSinceEpoch,
     }, createHistory: createHistory);
   }

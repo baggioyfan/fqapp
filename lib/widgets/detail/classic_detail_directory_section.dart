@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../services/reading_progress.dart';
 import '../app_ui/content_anchor.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
@@ -33,6 +34,14 @@ class ClassicDetailDirectorySection extends StatelessWidget {
   /// Whole-catalogue chapter count, used by the progress percentage.
   final int chapterCount;
 
+  /// Media kind (`book` / `audio` / `manga` / `video` / `manju`) for verb copy.
+  final String kind;
+
+  /// Optional precomputed whole-work percentage (`0..100`) from
+  /// [computeReadingProgress]. When null, falls back to [computeReadingProgress]
+  /// with [resumeIndex] and [chapterCount].
+  final int? progressPercent;
+
   /// `3 天前` for the progress line; null hides the time part.
   final String? readTimeLabel;
 
@@ -48,6 +57,8 @@ class ClassicDetailDirectorySection extends StatelessWidget {
     required this.currentIndex,
     this.resumeIndex,
     this.chapterCount = 0,
+    this.kind = 'book',
+    this.progressPercent,
     this.readTimeLabel,
     required this.onOpenAll,
     required this.onRetry,
@@ -72,16 +83,25 @@ class ClassicDetailDirectorySection extends StatelessWidget {
     );
   }
 
-  /// `205 / 820` and `已读 25% · 3 天前`, or null when unread.
+  /// `205 / 820` and `已读(已看/已听) 25% · 3 天前`, or null when unread.
   ({int number, int total, int percent, String label})? _progress() {
     final index = resumeIndex;
     if (index == null || chapterCount <= 0) return null;
     final number = (index + 1).clamp(1, chapterCount);
-    final percent = (number / chapterCount * 100).round();
+    final percent =
+        progressPercent ??
+        computeReadingProgress(
+          kind: kind,
+          history: null,
+          episodeOverride: index,
+          totalUnits: chapterCount,
+        ).percent ??
+        0;
+    final verb = progressVerbFor(kind);
     final time = readTimeLabel;
     final label = time == null || time.isEmpty
-        ? '已读 $percent%'
-        : '已读 $percent% · $time';
+        ? '$verb $percent%'
+        : '$verb $percent% · $time';
     return (
       number: number,
       total: chapterCount,
@@ -116,6 +136,7 @@ class ClassicDetailDirectorySection extends StatelessWidget {
                     chapter: preview[i],
                     current: i == currentIndex,
                     read: currentIndex != null && i < currentIndex!,
+                    kind: kind,
                     divider: i < preview.length - 1,
                     onTap: () => onOpenChapter(preview[i]),
                   ),

@@ -5,6 +5,7 @@ import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/library_store.dart';
 import '../../services/media_history_store.dart';
+import '../../services/reading_progress.dart';
 import 'classic_home_continue_row.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -34,20 +35,24 @@ class ReadingNow {
   });
 
   factory ReadingNow.fromHistory(Map<String, dynamic> entry) {
-    final audio = entry['kind']?.toString() == 'audio';
-    final value = ((entry['progress'] as num?)?.toDouble() ?? 0.0).clamp(
-      0.0,
-      1.0,
+    final kind = entry['kind']?.toString() ?? 'book';
+    final audio = kind == 'audio';
+    final snapshot = computeReadingProgress(
+      kind: kind,
+      history: entry,
+      fallbackEpTotal: parseTotalUnitCount(entry['ep']?.toString()),
     );
+    final value = (snapshot.wholeFraction ?? 0.0).clamp(0.0, 1.0);
+    final percent = snapshot.percent;
     final chapter =
         (entry['lastChapterTitle'] ?? entry['chapterTitle'])?.toString() ?? '';
     final String detail;
     if (chapter.isNotEmpty) {
       detail = '${audio ? '听到' : '读到'} $chapter';
-    } else if (value > 0) {
-      detail = '${audio ? '已听' : '已读'} ${(value * 100).toInt()}%';
+    } else if (percent != null && percent > 0) {
+      detail = '${progressVerbFor(kind)} $percent%';
     } else {
-      detail = audio ? '上次收听' : '上次阅读';
+      detail = lastActionLabelFor(kind);
     }
     return ReadingNow(
       item: MediaItem(
@@ -57,7 +62,7 @@ class ReadingNow {
         author: entry['author']?.toString() ?? '',
         badge: '',
         ep: entry['ep']?.toString() ?? '',
-        kind: entry['kind']?.toString() ?? 'book',
+        kind: kind,
         source: historySource(entry),
         seriesId: entry['seriesId']?.toString(),
         episodeId: entry['episodeId']?.toString(),

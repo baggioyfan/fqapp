@@ -268,6 +268,59 @@ void main() {
     expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
   });
 
+  testWidgets('漫剧收藏保留 kind=manju 且能兼容取消旧的 video 记录', (tester) async {
+    await pumpSeriesDetail(
+      tester,
+      kind: 'manju',
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pump();
+    expect(ShelfStore.instance.contains('manju', 'series-1'), isTrue);
+    expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pumpAndSettle();
+    expect(ShelfStore.instance.contains('manju', 'series-1'), isFalse);
+
+    // 存量移动端漫剧收藏曾误存为 kind='video'，打开漫剧详情应识别为已收藏且点击可取消。
+    await tester.runAsync(() async {
+      await ShelfStore.instance.add(
+        MediaItem(
+          id: 'series-1',
+          seriesId: 'series-1',
+          title: '旧版漫剧收藏',
+          cover: '',
+          author: '',
+          badge: '短剧',
+          ep: '全12集',
+          kind: 'video',
+        ),
+      );
+    });
+    await pumpSeriesDetail(
+      tester,
+      kind: 'manju',
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+    expect(find.text('已收藏'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pumpAndSettle();
+    expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
+  });
+
   testWidgets('移除不可用的评分与更多入口', (tester) async {
     await pumpSeriesDetail(
       tester,

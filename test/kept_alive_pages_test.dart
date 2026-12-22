@@ -76,7 +76,7 @@ void main() {
     await tester.tap(find.text('浏览历史'));
     await tester.pumpAndSettle();
     expect(find.text('最新记录 9'), findsWidgets);
-    expect(find.text('10%'), findsOneWidget);
+    expect(find.text('10/100'), findsOneWidget);
     index.value = 1;
     await tester.pumpAndSettle();
     expect(find.text('10分钟'), findsWidgets);
@@ -199,7 +199,8 @@ Future<void> _saveProgress(WidgetTester tester, int update) async {
       'kind': 'video',
       'title': '最新记录 $update',
       'episode': update,
-      'progress': (update + 1) / 100,
+      'chapterCount': 100,
+      'progress': 1.0,
       'time': DateTime.now().millisecondsSinceEpoch,
     });
     await LibraryStore.instance.accumulateReadTime('visible-book', 'video', 60);

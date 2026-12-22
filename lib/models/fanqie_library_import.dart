@@ -10,6 +10,7 @@ bool resolveFanqieChapter(Map<String, dynamic> record, List<Chapter> chapters) {
   final index = chapters.indexWhere((c) => c.itemId == chapterId);
   if (index < 0) return false;
   record['episode'] = index;
+  record['chapterCount'] = chapters.length;
   record['progress'] = index / chapters.length;
   record['ep'] = '第 ${index + 1} 章';
   return true;

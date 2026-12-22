@@ -210,9 +210,9 @@ class BookDetail {
       category: category.isEmpty && tags.isNotEmpty ? tags.first : category,
       creationStatus: _int(data['creation_status'], fallback: -1),
       wordNumber: _int(data['word_number']),
-      serialCount: _int(
-        data['serial_count'],
-        fallback: _int(data['content_chapter_number']),
+      serialCount: _positiveOr(
+        _int(data['serial_count']),
+        _int(data['content_chapter_number']),
       ),
       readCount: _string(data['read_count']),
       readCountAll: _string(data['read_count_all']),
@@ -301,6 +301,8 @@ List<BookRankInfo> _rankList(dynamic raw) {
 }
 
 String _string(dynamic value) => value == null ? '' : '$value'.trim();
+
+int _positiveOr(int value, int fallback) => value > 0 ? value : fallback;
 
 int _int(dynamic value, {int fallback = 0}) {
   if (value is int) return value;

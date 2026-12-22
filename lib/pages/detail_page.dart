@@ -30,6 +30,7 @@ import '../services/media_history_store.dart';
 import '../services/player_history.dart';
 import '../services/platform_capabilities.dart';
 import '../services/reader_history.dart';
+import '../services/reading_progress.dart';
 import '../services/shelf_store.dart';
 import '../services/user_facing_error.dart';
 import '../services/video_catalogue.dart';
@@ -165,6 +166,7 @@ class _DetailPageState extends State<DetailPage> {
   int _openGeneration = 0;
   int _historyGeneration = 0;
   int? _resumeIndex;
+  Map<String, dynamic>? _resumeHistory;
 
   /// When the saved place was recorded, for the resume row's muted `3 天前`.
   int? _resumeTime;
@@ -377,7 +379,13 @@ class _DetailPageState extends State<DetailPage> {
   /// 是否已在本地书架。以 [ShelfStore] 为准，写入后由它的 listenable 触发重绘；
   /// 短剧/漫剧官方用的是「追剧」，这里统一沿用「加入书架」，与听书页和书架页
   /// 的文案保持一致。
-  bool get _inShelf => ShelfStore.instance.containsItem(widget.item);
+  MediaItem get _siblingVideoItem => widget.item.copyWith(
+    kind: widget.item.kind == 'manju' ? 'video' : 'manju',
+  );
+
+  bool get _inShelf =>
+      ShelfStore.instance.containsItem(widget.item) ||
+      (_isVideo && ShelfStore.instance.containsItem(_siblingVideoItem));
 
   Future<void> _toggleShelf() async {
     if (!ShelfStore.instance.isReady) {
@@ -386,27 +394,46 @@ class _DetailPageState extends State<DetailPage> {
       ).showSnackBar(const SnackBar(content: Text('本地书架暂不可用，请重试')));
       return;
     }
-    final detail = _bookDetail;
-    // Persist the resolved metadata, without replacing the source or identity
-    // carried by the entry (notably series/episode ids for video results).
-    final item = detail == null
-        ? widget.item
-        : widget.item.copyWith(
-            title: detail.title.isNotEmpty ? detail.title : null,
-            author: detail.author.name.isNotEmpty ? detail.author.name : null,
-            cover: detail.cover.isNotEmpty ? detail.cover : null,
-            intro: detail.abstract.isNotEmpty ? detail.abstract : null,
-            categories: detail.tags.isNotEmpty
-                ? detail.tags
-                : detail.category.isNotEmpty
-                ? [detail.category]
-                : null,
-            creationStatus: detail.creationStatus >= 0
-                ? detail.creationStatus
-                : null,
-            wordNumber: detail.wordNumber > 0 ? detail.wordNumber : null,
-          );
-    final added = await ShelfStore.instance.toggle(item);
+    final bool added;
+    if (_isVideo &&
+        !ShelfStore.instance.containsItem(widget.item) &&
+        ShelfStore.instance.containsItem(_siblingVideoItem)) {
+      await ShelfStore.instance.removeKeys([
+        ShelfStore.keyOf(_siblingVideoItem),
+      ]);
+      added = false;
+    } else {
+      final detail = _bookDetail;
+      final resolvedEp =
+          _isVideo &&
+              hasCompleteEpisodeCatalogue(_allChapters) &&
+              widget.item.ep.trim().isEmpty
+          ? '${_allChapters.length}'
+          : null;
+      // Persist the resolved metadata, without replacing the source or identity
+      // carried by the entry (notably series/episode ids for video results).
+      final item = detail == null
+          ? (resolvedEp == null
+                ? widget.item
+                : widget.item.copyWith(ep: resolvedEp))
+          : widget.item.copyWith(
+              title: detail.title.isNotEmpty ? detail.title : null,
+              author: detail.author.name.isNotEmpty ? detail.author.name : null,
+              cover: detail.cover.isNotEmpty ? detail.cover : null,
+              ep: resolvedEp,
+              intro: detail.abstract.isNotEmpty ? detail.abstract : null,
+              categories: detail.tags.isNotEmpty
+                  ? detail.tags
+                  : detail.category.isNotEmpty
+                  ? [detail.category]
+                  : null,
+              creationStatus: detail.creationStatus >= 0
+                  ? detail.creationStatus
+                  : null,
+              wordNumber: detail.wordNumber > 0 ? detail.wordNumber : null,
+            );
+      added = await ShelfStore.instance.toggle(item);
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -596,15 +623,25 @@ class _DetailPageState extends State<DetailPage> {
     unawaited(_loadCachedChapterIds(generation));
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
-    if (nextBook != null &&
-        ShelfStore.instance.isReady &&
-        ShelfStore.instance.containsItem(widget.item)) {
+    final completeVideoEp =
+        _isVideo && hasCompleteEpisodeCatalogue(_allChapters)
+        ? '${_allChapters.length}'
+        : null;
+    final shelfTarget = ShelfStore.instance.isReady
+        ? (ShelfStore.instance.containsItem(widget.item)
+              ? widget.item
+              : _isVideo && ShelfStore.instance.containsItem(_siblingVideoItem)
+              ? _siblingVideoItem
+              : null)
+        : null;
+    if ((nextBook != null || completeVideoEp != null) && shelfTarget != null) {
       unawaited(
         ShelfStore.instance.backfillMetadata(
-          widget.item,
-          title: nextBook.title,
-          cover: nextBook.cover,
-          author: nextBook.author.name,
+          shelfTarget,
+          title: nextBook?.title,
+          cover: nextBook?.cover,
+          author: nextBook?.author.name,
+          ep: completeVideoEp,
           refreshCover: true,
         ),
       );
@@ -1106,25 +1143,40 @@ class _DetailPageState extends State<DetailPage> {
     return '${volumes > 0 ? '$volumes 卷 · ' : ''}${_allChapters.length} $_chapterUnit';
   }
 
-  /// fqapp keeps its readout (`23 / 146` + `已读 16% · 3 天前`) beside the
-  /// ported heading; upstream's separate resume box would duplicate it.
-  Widget? get _archiveProgress {
+  /// Shared whole-work progress projection used by both classic and archive
+  /// detail progress sections so percentages match the bookshelf cards.
+  ReadingProgressSnapshot? get _detailProgressSnapshot {
     final index = _resumeIndex;
     if (index == null ||
         _allChapters.isEmpty ||
         (_isVideo && !hasCompleteEpisodeCatalogue(_allChapters))) {
       return null;
     }
+    return computeReadingProgress(
+      kind: widget.item.kind,
+      history: _resumeHistory,
+      episodeOverride: index,
+      totalUnits: _allChapters.length,
+    );
+  }
+
+  /// fqapp keeps its readout (`23 / 146` + `已读 16% · 3 天前`) beside the
+  /// ported heading; upstream's separate resume box would duplicate it.
+  Widget? get _archiveProgress {
+    final snapshot = _detailProgressSnapshot;
+    final index = _resumeIndex;
+    if (snapshot == null || index == null) return null;
     final number = (index + 1).clamp(1, _allChapters.length);
-    final percent = (number / _allChapters.length * 100).round();
+    final percent = snapshot.percent ?? 0;
+    final verb = snapshot.verb;
     final time = _resumeTimeLabel();
     return DetailArchiveProgress(
       number: number,
       total: _allChapters.length,
       percent: percent,
       label: time == null || time.isEmpty
-          ? '已读 $percent%'
-          : '已读 $percent% · $time',
+          ? '$verb $percent%'
+          : '$verb $percent% · $time',
     );
   }
 
@@ -1157,6 +1209,7 @@ class _DetailPageState extends State<DetailPage> {
         title: chapter.title,
         current: _resumeIndex == index,
         cached: _cachedChapterIds.contains(chapter.itemId),
+        currentLabel: lastActionLabelFor(widget.item.kind),
         onTap: () => _openChapter(chapter),
       ),
     );
@@ -1271,7 +1324,13 @@ class _DetailPageState extends State<DetailPage> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          index == null ? '尚未开始' : '接着上次读到的地方',
+          index == null
+              ? '尚未开始'
+              : _isVideo
+              ? '接着上次看到的地方'
+              : _isAudio
+              ? '接着上次听到的地方'
+              : '接着上次读到的地方',
           style: TextStyle(
             color: palette.muted,
             fontSize: 11,
@@ -1491,6 +1550,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget _desktopWorkspaceDirectory() => DesktopDetailDirectory(
     chapters: _allChapters,
     currentIndex: _resumeIndex,
+    kind: widget.item.kind,
     countLabel: _directoryCountLabel,
     reversed: _catalogueReversed,
     orderSaving: _catalogueOrderSaving,
@@ -2093,6 +2153,7 @@ class _DetailPageState extends State<DetailPage> {
       chapters: _allChapters,
       chapterUnit: _chapterUnit,
       currentIndex: _resumeIndex,
+      kind: widget.item.kind,
     );
     if (mounted && chapter != null) _openChapter(chapter);
   }
@@ -2337,10 +2398,15 @@ class _DetailPageState extends State<DetailPage> {
       final num value when value > 0 => value.toInt(),
       _ => null,
     };
-    if (next == _resumeIndex && time == _resumeTime) return;
+    if (next == _resumeIndex &&
+        time == _resumeTime &&
+        saved == _resumeHistory) {
+      return;
+    }
     setState(() {
       _resumeIndex = next;
       _resumeTime = time;
+      _resumeHistory = saved;
       _expandResumeVolume();
     });
   }

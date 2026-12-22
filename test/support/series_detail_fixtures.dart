@@ -76,6 +76,7 @@ Future<void> pumpSeriesDetail(
   WidgetTester tester, {
   required SeriesDetail detail,
   required List<Chapter> episodes,
+  String kind = 'video',
   int startIndex = 0,
   Set<String> watchedIds = const {},
   PlayletCommentPage? comments,
@@ -89,6 +90,7 @@ Future<void> pumpSeriesDetail(
         key: UniqueKey(),
         child: SeriesDetailPage(
           seriesId: 'series-1',
+          kind: kind,
           historyStore: MemoryReaderStore(),
           title: detail.title,
           cover: detail.cover,

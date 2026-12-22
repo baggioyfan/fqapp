@@ -33,6 +33,7 @@ import '../services/library_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/player_history.dart';
+import '../services/reading_progress.dart';
 import '../services/video_catalogue.dart';
 import '../services/player_style_config.dart';
 import '../services/shelf_store.dart';
@@ -5650,7 +5651,7 @@ class _LocalListState extends State<_LocalList> {
   /// 收藏时的剧集数）。本地收藏记录不存进度，总数取 item.ep，已看数从播放
   /// 历史按剧 id 反查；两边都缺就不显示。
   String? _shelfProgressLabel(MediaItem item) {
-    final total = int.tryParse(item.ep.trim());
+    final total = parseTotalUnitCount(item.ep);
     final seriesId = item.seriesId ?? item.id;
     var seen = 0;
     var hasSeen = false;

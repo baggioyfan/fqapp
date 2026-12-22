@@ -27,6 +27,7 @@ bool _resolveChapterInVolumes(
     for (final chapter in volume) {
       if (chapter.itemId == chapterId) {
         record['episode'] = index;
+        record['chapterCount'] = chapterCount;
         record['progress'] = index / chapterCount;
         record['ep'] = '第 ${index + 1} 章';
         return true;

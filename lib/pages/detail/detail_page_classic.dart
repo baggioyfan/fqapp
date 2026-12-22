@@ -229,7 +229,7 @@ extension _DetailPageClassic on _DetailPageState {
   /// the order the reader stores, and the sheet's own 正序/倒序 only applies to
   /// that visit (reopening it starts at 正序 in both styles).
   Widget _classicDirectorySection() {
-    // 全局集号未知时，「已读 N%」的 N 没有意义，不展示进度行。
+    // 全局集号未知时，「已看 N%」的 N 没有意义，不展示进度行。
     final complete = !_isVideo || hasCompleteEpisodeCatalogue(_allChapters);
     return ClassicDetailDirectorySection(
       trailing: _classicDirectoryTrailing,
@@ -237,6 +237,8 @@ extension _DetailPageClassic on _DetailPageState {
       currentIndex: _previewCurrentIndex(),
       resumeIndex: complete ? _resumeIndex : null,
       chapterCount: complete ? _allChapters.length : 0,
+      kind: widget.item.kind,
+      progressPercent: complete ? _detailProgressSnapshot?.percent : null,
       readTimeLabel: _resumeTimeLabel(),
       error: _directoryError,
       onOpenAll: () => unawaited(_openDirectory()),

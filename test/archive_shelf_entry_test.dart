@@ -199,6 +199,48 @@ void main() {
     // Contract is four states; a read entry without chapter info reports no
     // progress instead of inventing a fifth label.
     expect(ArchiveShelfEntry(item: _item(), read: true).progressText, isEmpty);
+
+    // 按频道切换单位与动词（集/话/章，观看/收听/阅读）。
+    expect(
+      ArchiveShelfEntry(item: _item(kind: 'manju')).progressText,
+      '尚未开始观看',
+    );
+    expect(
+      ArchiveShelfEntry(
+        item: _item(kind: 'video'),
+        read: true,
+        finished: true,
+      ).progressText,
+      '已看完',
+    );
+    expect(
+      ArchiveShelfEntry(
+        item: _item(kind: 'manju'),
+        read: true,
+        totalChapters: 93,
+      ).progressText,
+      '共93集',
+    );
+    expect(
+      ArchiveShelfEntry(item: _item(kind: 'audio')).progressText,
+      '尚未开始收听',
+    );
+    expect(
+      ArchiveShelfEntry(
+        item: _item(kind: 'audio'),
+        read: true,
+        finished: true,
+      ).progressText,
+      '已听完',
+    );
+    expect(
+      ArchiveShelfEntry(
+        item: _item(kind: 'manga'),
+        read: true,
+        totalChapters: 50,
+      ).progressText,
+      '共50话',
+    );
   });
 
   test('archiveSourceLabel 映射来源与媒介', () {

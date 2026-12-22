@@ -715,6 +715,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
     required this.current,
     required this.cached,
     required this.onTap,
+    this.currentLabel = '上次阅读',
   });
 
   /// Zero-based global ordinal; null when only a standalone video is known.
@@ -723,6 +724,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
   final bool current;
   final bool cached;
   final VoidCallback onTap;
+  final String currentLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -764,7 +766,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
                   if (current) ...[
                     const SizedBox(height: 4),
                     AppText(
-                      '上次阅读',
+                      currentLabel,
                       style: TextStyle(
                         fontSize: 12,
                         color: scheme.onSurfaceVariant,

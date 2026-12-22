@@ -510,7 +510,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       playLabel: _playLabel,
       playEnabled: _playable,
       onPlay: () => _play(_currentIndex),
-      saved: ShelfStore.instance.contains('video', widget.seriesId),
+      saved:
+          ShelfStore.instance.contains(widget.kind, widget.seriesId) ||
+          (isVideoKind(widget.kind) &&
+              ShelfStore.instance.contains(
+                widget.kind == 'manju' ? 'video' : 'manju',
+                widget.seriesId,
+              )),
       shelfEnabled: widget.seriesId.isNotEmpty,
       shelfBusy: _shelfBusy,
       onToggleShelf: _toggleShelf,
@@ -562,18 +568,32 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     }
     setState(() => _shelfBusy = true);
     try {
-      final added = await shelf.toggle(
-        MediaItem(
-          id: widget.seriesId,
-          seriesId: widget.seriesId,
-          title: _titleText,
-          cover: _coverText,
-          author: '',
-          badge: '短剧',
-          ep: _detail.episodeLabel,
-          kind: 'video',
-        ),
-      );
+      final siblingKind = widget.kind == 'manju' ? 'video' : 'manju';
+      final hasExact = shelf.contains(widget.kind, widget.seriesId);
+      final hasSibling =
+          !hasExact &&
+          isVideoKind(widget.kind) &&
+          shelf.contains(siblingKind, widget.seriesId);
+      final bool added;
+      if (hasSibling) {
+        await shelf.removeKeys([
+          ShelfStore.keyFor(siblingKind, widget.seriesId),
+        ]);
+        added = false;
+      } else {
+        added = await shelf.toggle(
+          MediaItem(
+            id: widget.seriesId,
+            seriesId: widget.seriesId,
+            title: _titleText,
+            cover: _coverText,
+            author: '',
+            badge: widget.kind == 'manju' ? '漫剧' : '短剧',
+            ep: _detail.episodeLabel,
+            kind: widget.kind,
+          ),
+        );
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
