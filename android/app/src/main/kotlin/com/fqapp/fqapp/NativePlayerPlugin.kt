@@ -9,8 +9,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.net.Uri
@@ -54,12 +52,14 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.view.TextureRegistry
 import java.io.EOFException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 /** 播放器日志 tag：类内与顶层 [buildPlayer] 共用，避免两处字面量漂移。 */
 internal const val PLAYER_LOG_TAG = "NativePlayerPlugin"
@@ -89,72 +89,9 @@ class NativePlayerPlugin internal constructor(
     companion object {
         private const val TAG = PLAYER_LOG_TAG
         private const val POST_NOTIFICATIONS_REQUEST = 7412
+        private const val PIP_VIDEO_VIEW_TYPE = "fqapp/native_player_surface"
 
         @Volatile private var instance: NativePlayerPlugin? = null
-        private val floatingOwners = AtomicLong(0)
-        private val floatingSurfaces = AtomicLong(0)
-        private var latestFloatingStart = 0L
-        private var retiredFloatingOwner = 0L
-        @Volatile private var currentFloating: FloatingAllocation? = null
-
-        internal fun desiredFloatingOwner(): Long? = currentFloating?.owner
-
-        internal fun floatingState(owner: Long): Map<String, Any?>? =
-            currentFloating?.takeIf { it.owner == owner }?.state?.toMap()
-
-        internal fun floatingVisible(owner: Long): Boolean =
-            currentFloating?.takeIf { it.owner == owner }?.visible == true
-
-        internal fun allocateFloatingSurface(): Long = floatingSurfaces.incrementAndGet().also {
-            check(it > 0) { "Floating surface IDs exhausted" }
-        }
-
-        internal fun dispatchFloatingSurfaceReady(owner: Long, surfaceId: Long, surface: android.view.Surface) {
-            val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
-            allocation.plugin.handler.post {
-                if (currentFloating === allocation) {
-                    allocation.plugin.attachFloatingSurface(allocation, surfaceId, surface)
-                }
-            }
-        }
-
-        internal fun dispatchFloatingSurfaceDestroyed(owner: Long, surfaceId: Long) {
-            val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
-            allocation.plugin.handler.post {
-                if (currentFloating === allocation) {
-                    allocation.plugin.detachFloatingSurface(allocation, surfaceId)
-                }
-            }
-        }
-
-        internal fun dispatchFloatingAction(owner: Long, action: String) {
-            val allocation = currentFloating?.takeIf { it.owner == owner } ?: return
-            val dispatch = {
-                if (currentFloating === allocation && allocation.plugin.attachedToEngine) {
-                    allocation.plugin.methodChannel.invokeMethod(
-                        "onFloatingAction", mapOf("owner" to owner, "action" to action)
-                    )
-                }
-            }
-            if (Looper.myLooper() == Looper.getMainLooper()) dispatch()
-            else allocation.plugin.handler.post { dispatch() }
-        }
-
-        // New START admission uses high waters; accepted callbacks use exact
-        // allocation identity, even after a higher pending token was retired.
-        internal fun retireFloatingOwner(owner: Long, pause: Boolean = false) {
-            if (owner <= 0 || owner > floatingOwners.get()) return
-            retiredFloatingOwner = maxOf(retiredFloatingOwner, owner)
-            val allocation = currentFloating?.takeIf { it.owner == owner }
-            try {
-                if (allocation != null) {
-                    currentFloating = null
-                    allocation.plugin.releaseFloatingAllocation(allocation, pause)
-                }
-            } finally {
-                FloatingVideoService.retire(owner)
-            }
-        }
 
         fun dispatchNotificationAction(action: String) {
             instance?.let { plugin ->
@@ -184,26 +121,6 @@ class NativePlayerPlugin internal constructor(
     private val pendingPlayerIds = ConcurrentHashMap.newKeySet<Int>()
     private val nextId = AtomicInteger(1)
     private val handler = Handler(Looper.getMainLooper())
-
-    private var floatingAllocation: FloatingAllocation? = null
-
-    private class FloatingAllocation(
-        val owner: Long,
-        val plugin: NativePlayerPlugin,
-        var player: PlayerInstance?,
-        val state: MutableMap<String, Any?>
-    ) {
-        var visible = false
-        var surface: android.view.Surface? = null
-        var surfaceId: Long? = null
-        var newestSurfaceId = 0L
-        var attachedPlayer: PlayerInstance? = null
-        var audioManager: AudioManager? = null
-        var focusRequest: Any? = null
-        var focusListener: AudioManager.OnAudioFocusChangeListener? = null
-        var ducked = false
-        var duckedPlayer: Pair<PlayerInstance, Float>? = null
-    }
 
     /**
      * 播放页「上下滑动调亮度」覆盖的窗口亮度。null = 当前没有覆盖；存起来
@@ -254,6 +171,22 @@ class NativePlayerPlugin internal constructor(
         // download/cache trees; configure it before any playback can occur.
         HttpBridge.configure(binding.applicationContext)
         textureRegistry = binding.textureRegistry
+        binding.platformViewRegistry.registerViewFactory(
+            PIP_VIDEO_VIEW_TYPE,
+            object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+                override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+                    val playerId = ((args as? Map<*, *>)?.get("playerId") as? Number)
+                        ?.toInt()
+                        ?: throw IllegalArgumentException("playerId is required")
+                    return PipVideoPlatformView(
+                        context = context,
+                        playerId = playerId,
+                        attachSurface = ::attachPictureInPictureSurface,
+                        detachSurface = ::detachPictureInPictureSurface,
+                    )
+                }
+            },
+        )
         methodChannel = MethodChannel(binding.binaryMessenger, "fqapp/native_player")
         methodChannel.setMethodCallHandler(this)
         eventChannel = EventChannel(binding.binaryMessenger, "fqapp/native_player/events")
@@ -324,17 +257,6 @@ class NativePlayerPlugin internal constructor(
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         attachedToEngine = false
         if (instance === this) instance = null
-        floatingAllocation?.let { allocation ->
-            try {
-                if (currentFloating === allocation) retireFloatingOwner(allocation.owner)
-                else {
-                    try { releaseFloatingAllocation(allocation, false) }
-                    finally { FloatingVideoService.retire(allocation.owner) }
-                }
-            } catch (error: Throwable) {
-                Log.w(TAG, "floating detach failed: ${error.javaClass.simpleName}")
-            }
-        }
         activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
         activity = null
@@ -674,137 +596,6 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
-            "canDrawOverlays" -> {
-                val context = activity ?: flutterBinding.applicationContext
-                result.success(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        Settings.canDrawOverlays(context)
-                    } else {
-                        true
-                    }
-                )
-            }
-
-            "requestOverlayPermission" -> {
-                val currentActivity = activity
-                if (currentActivity == null ||
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                ) {
-                    result.success(false)
-                    return
-                }
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:${currentActivity.packageName}")
-                    )
-                    currentActivity.startActivity(intent)
-                    result.success(true)
-                } catch (error: Throwable) {
-                    Log.w(TAG, "overlay permission request failed", error)
-                    result.success(false)
-                }
-            }
-
-            "allocateFloatingOwner" -> {
-                val owner = floatingOwners.incrementAndGet()
-                if (owner <= 0) result.error("FLOATING_OWNER_EXHAUSTED", "Floating IDs exhausted", null)
-                else result.success(owner)
-            }
-
-            "startFloating" -> {
-                val owner = floatingOwner(call, result) ?: return
-                val id = call.argument<Int>("playerId")
-                val player = id?.let { players[it] }
-                if (!attachedToEngine || player == null) {
-                    retireFloatingOwner(owner)
-                    result.error("FLOATING_NO_PLAYER", "Floating player unavailable", null)
-                    return
-                }
-                val current = currentFloating
-                if (current?.owner == owner && current.plugin === this) {
-                    result.success(null)
-                    return
-                }
-                if (owner <= latestFloatingStart || owner <= retiredFloatingOwner) {
-                    result.error("FLOATING_RETIRED", "Floating start superseded", null)
-                    return
-                }
-                latestFloatingStart = owner
-                val allocation = FloatingAllocation(owner, this, player,
-                    floatingExtras(call).filterValues { it != null }.toMutableMap())
-                currentFloating = allocation
-                floatingAllocation = allocation
-                try {
-                    if (current != null) {
-                        retiredFloatingOwner = maxOf(retiredFloatingOwner, current.owner)
-                        try {
-                            current.plugin.releaseFloatingAllocation(current, current.player !== player)
-                        } finally {
-                            FloatingVideoService.retire(current.owner)
-                        }
-                    }
-                    if (!requestFloatingFocus(allocation)) {
-                        retireFloatingOwner(owner, pause = true)
-                        result.error("FLOATING_FOCUS_DENIED", "Floating audio focus denied", null)
-                        return
-                    }
-                    FloatingVideoService.start(activity ?: flutterBinding.applicationContext, owner)
-                    result.success(null)
-                } catch (error: Throwable) {
-                    Log.w(TAG, "floating start failed: ${error.javaClass.simpleName}")
-                    try { retireFloatingOwner(owner, pause = true) }
-                    catch (cleanup: Throwable) {
-                        Log.w(TAG, "floating cleanup failed: ${cleanup.javaClass.simpleName}")
-                    }
-                    result.error("FLOATING_START_FAILED", "Floating start failed", null)
-                }
-            }
-
-            "showFloating" -> {
-                val owner = floatingOwner(call, result) ?: return
-                ownedFloating(owner)?.let {
-                    it.visible = true
-                    FloatingVideoService.show(owner)
-                }
-                result.success(null)
-            }
-
-            "updateFloating" -> {
-                val owner = floatingOwner(call, result) ?: return
-                ownedFloating(owner)?.let { allocation ->
-                    val extras = floatingExtras(call).filterValues { it != null }
-                    allocation.state.putAll(extras)
-                    FloatingVideoService.update(owner, extras)
-                }
-                result.success(null)
-            }
-
-            "stopFloating" -> {
-                val owner = floatingOwner(call, result) ?: return
-                retireFloatingOwner(owner)
-                result.success(null)
-            }
-
-            "swapFloatingPlayer" -> {
-                val owner = floatingOwner(call, result) ?: return
-                val allocation = ownedFloating(owner)
-                val id = call.argument<Int>("playerId")
-                val player = id?.let { players[it] }
-                if (allocation == null || player == null) {
-                    result.error("FLOATING_SWAP_FAILED", "Floating owner/player unavailable", null)
-                    return
-                }
-                try {
-                    moveFloatingPlayer(allocation, player)
-                    result.success(null)
-                } catch (error: Throwable) {
-                    Log.w(TAG, "floating swap failed: ${error.javaClass.simpleName}")
-                    retireFloatingOwner(owner, pause = true)
-                    result.error("FLOATING_SWAP_FAILED", "Floating swap failed", null)
-                }
-            }
-
             else -> result.notImplemented()
         }
     }
@@ -1035,27 +826,9 @@ class NativePlayerPlugin internal constructor(
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     val instance = players[playerId] ?: return
-                    // Media3 reports display width/height after rotation. Its
-                    // ImageReader output still needs the format rotation in
-                    // Flutter; SurfaceTexture producers already apply it.
-                    val formatRotation = player.videoFormat?.rotationDegrees ?: 0
-                    val rotation = instance.videoOutput.rotationCorrection(formatRotation)
                     handler.post {
                         if (!attachedToEngine || players[playerId] !== instance) return@post
-                        eventSink?.success(
-                            mapOf(
-                                "playerId" to playerId,
-                                "type" to "videoSize",
-                                "width" to videoSize.width,
-                                "height" to videoSize.height,
-                                "rotationCorrection" to rotation,
-                                // 诊断（issue #11）：区分「producer 已代理旋转」与
-                                // 「需要 Flutter 自己转」两条路径，避免靠猜。
-                                "formatRotation" to formatRotation,
-                                "handlesCropAndRotation" to
-                                    instance.videoOutput.handlesCropAndRotation()
-                            )
-                        )
+                        publishVideoSize(instance, videoSize)
                     }
                 }
             }
@@ -1143,8 +916,17 @@ class NativePlayerPlugin internal constructor(
 
     private fun maybeSwapToSurfaceTexture(playerId: Int) {
         val instance = players[playerId] ?: return
+        val generation = instance.videoOutput.surfaceGeneration
         handler.post {
             if (!attachedToEngine || players[playerId] !== instance) return@post
+            if (!instance.videoOutput.isSurfaceGenerationCurrent(
+                    generation, "software_surface_texture_swap"
+                )) {
+                // The decoder still needs the crop-correct Flutter backend,
+                // but the old task must not act on a later output lifecycle.
+                maybeSwapToSurfaceTexture(playerId)
+                return@post
+            }
             try {
                 val newTextureId =
                     instance.videoOutput.swapToSurfaceTexture(textureRegistry)
@@ -1157,6 +939,64 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
+    private fun attachPictureInPictureSurface(playerId: Int, surface: android.view.Surface): Long {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!attachedToEngine) return -1L
+        val instance = players[playerId] ?: return -1L
+        val generation = instance.videoOutput.attachPictureInPictureSurface(surface)
+        try {
+            publishVideoSize(instance, instance.player.videoSize)
+        } catch (error: Throwable) {
+            // Delivery failure must not hide the token needed to detach the
+            // Surface that was just bound successfully.
+            Log.w(TAG, "video size delivery failed for player $playerId", error)
+        }
+        return generation
+    }
+
+    private fun detachPictureInPictureSurface(
+        playerId: Int,
+        surface: android.view.Surface,
+        generation: Long,
+        reason: String,
+    ) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!attachedToEngine) return
+        // ExoPlayer's output replacement waits for its renderer messages here.
+        // Posting this work would let SurfaceHolder destroy the old output first.
+        val instance = players[playerId] ?: return
+        instance.videoOutput.detachPictureInPictureSurface(surface, generation, reason)
+        // Re-sync rotation correction back to Flutter's SurfaceProducer/Texture
+        // on the next looper turn so rotated streams do not stay double-rotated
+        // after leaving PiP.
+        handler.post {
+            if (!attachedToEngine || players[playerId] !== instance) return@post
+            try {
+                publishVideoSize(instance, instance.player.videoSize)
+            } catch (error: Throwable) {
+                Log.w(TAG, "video size delivery after PiP detach failed for player $playerId", error)
+            }
+        }
+    }
+
+    private fun publishVideoSize(instance: PlayerInstance, videoSize: VideoSize) {
+        if (videoSize.width <= 0 || videoSize.height <= 0) return
+        val formatRotation = instance.player.videoFormat?.rotationDegrees ?: 0
+        eventSink?.success(
+            mapOf(
+                "playerId" to instance.id,
+                "type" to "videoSize",
+                "width" to videoSize.width,
+                "height" to videoSize.height,
+                "rotationCorrection" to
+                    instance.videoOutput.rotationCorrection(formatRotation),
+                "formatRotation" to formatRotation,
+                "handlesCropAndRotation" to
+                    instance.videoOutput.handlesCropAndRotation(),
+            ),
+        )
+    }
+
     private fun sendEvent(playerId: Int, type: String, value: Any) {
         handler.post {
             if (attachedToEngine) {
@@ -1165,188 +1005,7 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
-    private fun floatingOwner(call: MethodCall, result: MethodChannel.Result): Long? {
-        val raw = call.argument<Any>("owner")
-        val owner = when (raw) { is Long -> raw; is Int -> raw.toLong(); else -> 0L }
-        if (owner <= 0 || owner > floatingOwners.get()) {
-            result.error("FLOATING_BAD_OWNER", "Allocated floating owner required", null)
-            return null
-        }
-        return owner
-    }
-
-    private fun ownedFloating(owner: Long): FloatingAllocation? = currentFloating?.takeIf {
-        it.owner == owner && it.plugin === this && floatingAllocation === it
-    }
-
-    private fun floatingExtras(call: MethodCall): Map<String, Any?> = mapOf(
-        FloatingVideoService.EXTRA_TITLE to call.argument<String>("title"),
-        FloatingVideoService.EXTRA_EPISODE to call.argument<String>("episode"),
-        FloatingVideoService.EXTRA_PLAYING to call.argument<Boolean>("playing"),
-        FloatingVideoService.EXTRA_HAS_PREV to call.argument<Boolean>("hasPrev"),
-        FloatingVideoService.EXTRA_HAS_NEXT to call.argument<Boolean>("hasNext"),
-        FloatingVideoService.EXTRA_POSITION_MS to call.argument<Number>("positionMs")?.toLong(),
-        FloatingVideoService.EXTRA_DURATION_MS to call.argument<Number>("durationMs")?.toLong(),
-        FloatingVideoService.EXTRA_SPEED to call.argument<Number>("speed")?.toFloat(),
-        FloatingVideoService.EXTRA_VIDEO_WIDTH to call.argument<Number>("videoWidth")?.toInt(),
-        FloatingVideoService.EXTRA_VIDEO_HEIGHT to call.argument<Number>("videoHeight")?.toInt()
-    )
-
-    private fun attachFloatingSurface(allocation: FloatingAllocation, surfaceId: Long, surface: android.view.Surface) {
-        if (surfaceId <= allocation.newestSurfaceId) return
-        allocation.newestSurfaceId = surfaceId
-        // A queued creation may already have been destroyed by WindowManager.
-        if (!surface.isValid) return
-        allocation.surfaceId = surfaceId
-        allocation.surface = surface
-        val player = allocation.player ?: return
-        if (players[player.id] !== player) return
-        try {
-            allocation.attachedPlayer = player
-            player.videoOutput.detachForFloating()
-            player.videoOutput.attachFloating(surface)
-        } catch (error: Throwable) {
-            Log.w(TAG, "floating surface attach failed: ${error.javaClass.simpleName}")
-            retireFloatingOwner(allocation.owner, pause = true)
-        }
-    }
-
-    private fun restoreFloatingPlayer(allocation: FloatingAllocation) {
-        val player = allocation.attachedPlayer
-        allocation.attachedPlayer = null
-        if (player == null || players[player.id] !== player) return
-        if (currentFloating !== allocation && currentFloating?.attachedPlayer === player) return
-        try {
-            player.videoOutput.restoreFromFloating()
-        } catch (error: Throwable) {
-            Log.w(TAG, "floating surface restore failed: ${error.javaClass.simpleName}")
-        }
-    }
-
-    private fun detachFloatingSurface(allocation: FloatingAllocation, surfaceId: Long) {
-        if (allocation.surfaceId != surfaceId) return
-        allocation.surface = null
-        allocation.surfaceId = null
-        restoreFloatingPlayer(allocation)
-    }
-
-    private fun moveFloatingPlayer(allocation: FloatingAllocation, player: PlayerInstance) {
-        if (allocation.player === player && allocation.attachedPlayer === player) return
-        restoreFloatingPlayer(allocation)
-        restoreFloatingVolume(allocation)
-        allocation.player = player
-        if (allocation.ducked) duckFloatingPlayer(allocation)
-        allocation.surface?.takeIf { it.isValid }?.let { surface ->
-            allocation.attachedPlayer = player
-            player.videoOutput.detachForFloating()
-            player.videoOutput.attachFloating(surface)
-        }
-    }
-
-    private fun releaseFloatingAllocation(allocation: FloatingAllocation, pause: Boolean) {
-        if (floatingAllocation === allocation) floatingAllocation = null
-        if (pause) allocation.player?.takeIf { players[it.id] === it }?.let {
-            try { it.player.pause() } catch (_: Throwable) { }
-        }
-        restoreFloatingPlayer(allocation)
-        allocation.surface = null
-        allocation.surfaceId = null
-        abandonFloatingFocus(allocation)
-        allocation.player = null
-        if (attachedToEngine) {
-            try {
-                methodChannel.invokeMethod("onFloatingStopped", mapOf("owner" to allocation.owner))
-            } catch (error: Throwable) {
-                Log.w(TAG, "floating retirement delivery failed: ${error.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun duckFloatingPlayer(allocation: FloatingAllocation) {
-        val player = allocation.player ?: return
-        if (allocation.duckedPlayer?.first === player) return
-        allocation.duckedPlayer = player to player.player.volume
-        try { player.player.volume = (player.player.volume * 0.2f).coerceIn(0f, 1f) }
-        catch (_: Throwable) { }
-    }
-
-    private fun restoreFloatingVolume(allocation: FloatingAllocation) {
-        val previous = allocation.duckedPlayer
-        allocation.duckedPlayer = null
-        if (previous != null && players[previous.first.id] === previous.first) {
-            try { previous.first.player.volume = previous.second } catch (_: Throwable) { }
-        }
-    }
-
-    private fun requestFloatingFocus(allocation: FloatingAllocation): Boolean {
-        val manager = flutterBinding.applicationContext.getSystemService(Context.AUDIO_SERVICE)
-            as? AudioManager ?: return false
-        allocation.audioManager = manager
-        val listener = AudioManager.OnAudioFocusChangeListener { change ->
-            handler.post {
-                if (currentFloating !== allocation) return@post
-                val player = allocation.player?.takeIf { players[it.id] === it } ?: return@post
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                        try { player.player.pause() } catch (_: Throwable) { }
-                        val state = mapOf(FloatingVideoService.EXTRA_PLAYING to false)
-                        allocation.state.putAll(state)
-                        FloatingVideoService.update(allocation.owner, state)
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                        allocation.ducked = true
-                        duckFloatingPlayer(allocation)
-                    }
-                    AudioManager.AUDIOFOCUS_GAIN -> {
-                        allocation.ducked = false
-                        restoreFloatingVolume(allocation)
-                    }
-                }
-            }
-        }
-        allocation.focusListener = listener
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-                .setOnAudioFocusChangeListener(listener, handler).build()
-            allocation.focusRequest = request
-            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
-    }
-
-    private fun abandonFloatingFocus(allocation: FloatingAllocation) {
-        restoreFloatingVolume(allocation)
-        allocation.ducked = false
-        val listener = allocation.focusListener
-        val request = allocation.focusRequest
-        val manager = allocation.audioManager
-        allocation.focusListener = null
-        allocation.focusRequest = null
-        allocation.audioManager = null
-        try {
-            if (request != null && manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                manager.abandonAudioFocusRequest(request as AudioFocusRequest)
-            } else if (listener != null && manager != null) {
-                @Suppress("DEPRECATION")
-                manager.abandonAudioFocus(listener)
-            }
-        } catch (_: Throwable) { }
-    }
-
     private fun disposePlayer(id: Int) {
-        floatingAllocation?.let { allocation ->
-            if (allocation.player?.id == id) {
-                allocation.player = null
-                allocation.attachedPlayer = null
-                allocation.duckedPlayer = null
-            }
-        }
         // Only a still-pending request may allocate. A queued create callback
         // must stay cancelled even if the platform thread stalls.
         pendingPlayerIds.remove(id)
@@ -1629,6 +1288,7 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
         .build()
     return ExoPlayer.Builder(context, renderers)
+        .setLooper(Looper.getMainLooper())
         .setLoadControl(loadControl)
         .build()
 }

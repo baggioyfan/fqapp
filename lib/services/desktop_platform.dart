@@ -23,6 +23,7 @@ import '../widgets/desktop_login.dart';
 import 'desktop_media.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
+
 // `linux_platform.dart` 在 fork 里只剩一句 `export ... show isLinuxDesktop`，
 // 而本文件现在自己定义 isLinuxDesktop，所以不再 import 它（否则成环）。
 
@@ -30,6 +31,9 @@ bool get isMediaDesktop =>
     !kIsWeb &&
     (defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.linux);
+
+bool get isAndroidPlatform =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 bool get isWindowsDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:lottie/lottie.dart';
@@ -98,6 +99,13 @@ class VideoPlayerChrome extends StatefulWidget {
   final Duration duration;
   final bool playing;
   final bool enabled;
+
+  /// System PiP state for the full-page Android player. The video subtree stays
+  /// mounted while all Flutter controls and overlays are removed in PiP.
+  final ValueListenable<bool>? pictureInPictureMode;
+  final bool showPictureInPictureButton;
+  final VoidCallback? onEnterPictureInPicture;
+  final VoidCallback? onPictureInPictureLayoutChanged;
 
   /// 评论等由宿主打开的弹层也要中断画面手势。
   final bool interactionBlocked;
@@ -255,6 +263,10 @@ class VideoPlayerChrome extends StatefulWidget {
     required this.duration,
     required this.playing,
     this.enabled = true,
+    this.pictureInPictureMode,
+    this.showPictureInPictureButton = false,
+    this.onEnterPictureInPicture,
+    this.onPictureInPictureLayoutChanged,
     this.interactionBlocked = false,
     required this.child,
     this.coverUrl = '',
@@ -382,6 +394,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool _panelWasVisible = false;
   bool _panelHeaderDragging = false;
   bool _fullScreen = false;
+  bool get _pictureInPicture => widget.pictureInPictureMode?.value ?? false;
 
   /// 从 feed 的「横屏钮」进来（[VideoPlayerChrome.openFullScreen]）时，
   /// 首次全屏按横屏处理。用户之后自己切全屏就不再沿用：`openFullScreen`
@@ -622,6 +635,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _pages = PageController(initialPage: widget.currentIndex);
     _panel.addListener(_panelChanged);
     _listenToPosition();
+    widget.pictureInPictureMode?.addListener(_pictureInPictureChanged);
     WidgetsBinding.instance.addObserver(this);
     _appActive = playbackAppIsActive(WidgetsBinding.instance.lifecycleState);
     _lockController =
@@ -685,6 +699,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   @override
   void didUpdateWidget(VideoPlayerChrome oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.pictureInPictureMode != widget.pictureInPictureMode) {
+      oldWidget.pictureInPictureMode?.removeListener(_pictureInPictureChanged);
+      widget.pictureInPictureMode?.addListener(_pictureInPictureChanged);
+      _pictureInPictureChanged();
+    }
     if (oldWidget.layoutMode != widget.layoutMode) {
       _sidePanelCollapsed = null;
       _bottomPanelCollapsed = false;
@@ -749,6 +768,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
 
   @override
   void dispose() {
+    widget.pictureInPictureMode?.removeListener(_pictureInPictureChanged);
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _doubleTapGuard?.cancel();
@@ -823,12 +843,46 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     }
   }
 
+  void _pictureInPictureChanged() {
+    if (!mounted) return;
+    if (_pictureInPicture) {
+      PlayerToast.hide();
+      _hideTimer?.cancel();
+      _endBoost();
+      _cancelSeek(resume: false);
+      _gestureHudTimer?.cancel();
+      _gestureActive = false;
+      _gestureBase = null;
+      _gestureHud.value = null;
+      _statisticsVisible = false;
+      if (_panelOpen) {
+        ++_panelAnimation;
+        _panelAnimating = false;
+        _panelDrawerTimer?.cancel();
+        _panelDrawerClosing = false;
+        _panelOpen = false;
+        _panelExtent.value = 0;
+        _panelWasVisible = false;
+        _panelHeaderDragging = false;
+      }
+      if (_modalOpen) {
+        _pendingDanmakuSettings = false;
+        _pendingFontScale = false;
+        _pendingRatePicker = false;
+        _pendingQualityPicker = false;
+        unawaited(Navigator.maybePop(context));
+      }
+    }
+    setState(() {});
+    if (!_pictureInPicture) _scheduleHide();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // `inactive` 只是瞬态打断（下拉通知栏/控制中心/分屏呼出）：应用仍在
     // 前台可见，播放继续；只有 hidden/paused/detached 才表示真正离场。
     if (state == AppLifecycleState.inactive && !isDesktopHost) return;
-    final active = playbackAppIsActive(state);
+    final active = playbackAppIsActive(state) || _pictureInPicture;
     if (!active && _appActive) {
       _appActive = false;
       ++_interaction;
@@ -838,9 +892,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       // 记账会在回到前台时把用户的手动暂停误恢复。移动端的暂停都经会话
       // 中介，现读结果与旧记账一致。
       final resumePlayer = widget.player;
-      final floating = resumePlayer?.isFloating ?? false;
       _resumeOnForeground =
-          !floating &&
           _ready &&
           ((resumePlayer?.playing ?? false) ||
               ((resumePlayer?.playWhenReady ?? false) &&
@@ -850,7 +902,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       _endBoost();
       _doubleTapGuard?.cancel();
       _hideTimer?.cancel();
-      if (!floating) unawaited(_control((player) => player.pause()));
+      unawaited(_control((player) => player.pause()));
     } else if (active && !_appActive) {
       _appActive = true;
       if (_resumeOnForeground) unawaited(_control((player) => player.play()));
@@ -2465,6 +2517,11 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (mounted) _scheduleHide();
                 });
+                if (widget.showPictureInPictureButton) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) widget.onPictureInPictureLayoutChanged?.call();
+                  });
+                }
               }
               // 分屏（短剧）：视频盒与下半区 / 右侧栏共用同一份 chrome 状态。
               // 全屏时永远回到沉浸式整屏（官方「全屏观看」是独立横屏 Activity）。
@@ -2790,419 +2847,421 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             ),
           ),
         ),
-        // 缓冲转圈由宿主（PlayerPage 的 `PlayerLoadingFeedback`）统一渲染，再加会叠两个。
-        // 弹幕层：官方在竖屏画面内滚动，锁屏/清屏时隐藏
-        // （container/l.java 的渲染参数未取证，这里只放已证时间轴语义）。
-        if (widget.shortSeries &&
-            widget.danmakuEnabled &&
-            !_locked &&
-            !_clearScreen &&
-            widget.danmaku.isNotEmpty)
-          Positioned(
-            // 竖屏顶栏（返回键 / 集数那一行）压在画面上：整层从它下沿
-            // 开始，第一轨才不会盖住返回键（SafeArea 会再叠状态栏）。
-            // 横屏弹幕铺满整窗、轨道按屏高排密度，不让位；分屏的视频
-            // 盒不是竖屏浏览态，同样保持原样。
-            left: 0,
-            right: 0,
-            top: landscape || compact ? 0 : _portraitTopBarHeight,
-            bottom: 0,
-            child: SafeArea(
-              // 横屏画面按整窗居中，弹幕轨道也铺满整窗：让开左挖孔会把整条
-              // 轨道（包括居中的弹幕）右移一截，和画面中线错开。
-              left: !landscape,
-              right: !landscape,
-              bottom: false,
-              child: KeyedSubtree(
-                key: ObjectKey(widget.player),
-                // 弹幕不受官方字号档影响（弹幕有自己的字号配置）：
-                // 还原外层 textScaler。
-                child: MediaQuery(
-                  data: MediaQuery.of(
-                    context,
-                  ).copyWith(textScaler: outerScaler),
-                  child: PlayletDanmakuLayer(
-                    key: const ValueKey('player-danmaku-layer'),
-                    entries: widget.danmaku,
-                    position: _position,
-                    rate: _boosting ? 2 : _rate,
-                    // 官方横屏飞行 12000ms、竖屏 10000ms。分屏视频盒即使宽
-                    // 扁（竖屏片源按 4:3 切盒）也不是横屏播放：判据必须是
-                    // 设备朝向，否则竖屏分屏会误用横屏飞行时长与轨道密度。
-                    landscape:
-                        landscape ||
-                        MediaQuery.orientationOf(context) ==
-                            Orientation.landscape,
-                    settings: widget.danmakuSettings,
-                    playing:
-                        _ready &&
-                        widget.playing &&
-                        !(widget.player?.buffering ?? false) &&
-                        _appActive &&
-                        !_seeking &&
-                        !_dragSeekActive,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        // 「左右滑动可调整进度」首次引导（`@string/cha`，距底 138dp，
-        // `o.java K6` 的引导层）。分屏视频盒太矮，不叠加引导层。
-        if (!compact && widget.showSeekHint && showChrome && widget.enabled)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: insets.bottom + 138,
-            child: IgnorePointer(
-              child: Center(
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(color: Color(0xCC222222)),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.swap_horiz, size: 16, color: Colors.white),
-                        SizedBox(width: 4),
-                        Text(
-                          '左右滑动可调整进度',
-                          style: TextStyle(fontSize: 14, color: Colors.white),
-                        ),
-                      ],
+        if (!_pictureInPicture) ...[
+          // 缓冲转圈由宿主（PlayerPage 的 `PlayerLoadingFeedback`）统一渲染，再加会叠两个。
+          // 弹幕层：官方在竖屏画面内滚动，锁屏/清屏时隐藏
+          // （container/l.java 的渲染参数未取证，这里只放已证时间轴语义）。
+          if (widget.shortSeries &&
+              widget.danmakuEnabled &&
+              !_locked &&
+              !_clearScreen &&
+              widget.danmaku.isNotEmpty)
+            Positioned(
+              // 竖屏顶栏（返回键 / 集数那一行）压在画面上：整层从它下沿
+              // 开始，第一轨才不会盖住返回键（SafeArea 会再叠状态栏）。
+              // 横屏弹幕铺满整窗、轨道按屏高排密度，不让位；分屏的视频
+              // 盒不是竖屏浏览态，同样保持原样。
+              left: 0,
+              right: 0,
+              top: landscape || compact ? 0 : _portraitTopBarHeight,
+              bottom: 0,
+              child: SafeArea(
+                // 横屏画面按整窗居中，弹幕轨道也铺满整窗：让开左挖孔会把整条
+                // 轨道（包括居中的弹幕）右移一截，和画面中线错开。
+                left: !landscape,
+                right: !landscape,
+                bottom: false,
+                child: KeyedSubtree(
+                  key: ObjectKey(widget.player),
+                  // 弹幕不受官方字号档影响（弹幕有自己的字号配置）：
+                  // 还原外层 textScaler。
+                  child: MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: outerScaler),
+                    child: PlayletDanmakuLayer(
+                      key: const ValueKey('player-danmaku-layer'),
+                      entries: widget.danmaku,
+                      position: _position,
+                      rate: _boosting ? 2 : _rate,
+                      // 官方横屏飞行 12000ms、竖屏 10000ms。分屏视频盒即使宽
+                      // 扁（竖屏片源按 4:3 切盒）也不是横屏播放：判据必须是
+                      // 设备朝向，否则竖屏分屏会误用横屏飞行时长与轨道密度。
+                      landscape:
+                          landscape ||
+                          MediaQuery.orientationOf(context) ==
+                              Orientation.landscape,
+                      settings: widget.danmakuSettings,
+                      playing:
+                          _ready &&
+                          widget.playing &&
+                          !(widget.player?.buffering ?? false) &&
+                          _appActive &&
+                          !_seeking &&
+                          !_dragSeekActive,
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        if (controls) ...[
-          _topBar(insets, landscape: landscape),
-          if (portraitBrowse && !catalogStyle) _rightBar(insets),
-        ],
-        if (catalogStyle && (controls || bandVisible))
-          _portraitControls(
-            insets: insets,
-            videoBottom: layout.video.intersect(layout.viewport).bottom,
-            controls: controls,
-            hotBar: hotBar,
-          ),
-        // 信息层/选集胶囊压在进度条与画面之上，但必须保持transport在
-        // 其上方（Stack 后者在上）：通用播放器的运输条按钮不能被信息
-        // 层的渐变 Container 挡住点击。
-        if (!compact &&
-            ((!catalogStyle && !landscape && (controls || bandVisible)) ||
-                showTextActions))
-          Positioned(
-            left: insets.left,
-            right: insets.right,
-            bottom:
-                insets.bottom +
-                (widget.shortSeries ? (landscape ? 16 : 56) : 96),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (portraitBrowse && (controls || bandVisible))
-                  _information(showPill: controls, showBook: bandVisible),
-                // 官方热评胶囊在信息面板下方（\`e0.java:2136-2161\` 的
-                // "below_abstract" 位），只在有热评时出现。
-                if (!landscape && hotBar)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    child: PlayletHotCommentBar(
-                      comments: widget.hotComments,
-                      onTap: widget.onHotCommentTap,
-                      // 官方 sel&&vis：页面不可见或被弹层遮挡即停表。
-                      active: _appActive && !_overlayOpen && !_panelOpen,
+          // 「左右滑动可调整进度」首次引导（`@string/cha`，距底 138dp，
+          // `o.java K6` 的引导层）。分屏视频盒太矮，不叠加引导层。
+          if (!compact && widget.showSeekHint && showChrome && widget.enabled)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: insets.bottom + 138,
+              child: IgnorePointer(
+                child: Center(
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(color: Color(0xCC222222)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Icon(Icons.swap_horiz, size: 16, color: Colors.white),
+                          SizedBox(width: 4),
+                          Text(
+                            '左右滑动可调整进度',
+                            style: TextStyle(fontSize: 14, color: Colors.white),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                // 标题/原著卡排在操作行上方，文字放大时也不占它的点击区。
-                if (showTextActions)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: _screenTexts(),
+                ),
+              ),
+            ),
+          if (controls) ...[
+            _topBar(insets, landscape: landscape),
+            if (portraitBrowse && !catalogStyle) _rightBar(insets),
+          ],
+          if (catalogStyle && (controls || bandVisible))
+            _portraitControls(
+              insets: insets,
+              videoBottom: layout.video.intersect(layout.viewport).bottom,
+              controls: controls,
+              hotBar: hotBar,
+            ),
+          // 信息层/选集胶囊压在进度条与画面之上，但必须保持transport在
+          // 其上方（Stack 后者在上）：通用播放器的运输条按钮不能被信息
+          // 层的渐变 Container 挡住点击。
+          if (!compact &&
+              ((!catalogStyle && !landscape && (controls || bandVisible)) ||
+                  showTextActions))
+            Positioned(
+              left: insets.left,
+              right: insets.right,
+              bottom:
+                  insets.bottom +
+                  (widget.shortSeries ? (landscape ? 16 : 56) : 96),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (portraitBrowse && (controls || bandVisible))
+                    _information(showPill: controls, showBook: bandVisible),
+                  // 官方热评胶囊在信息面板下方（\`e0.java:2136-2161\` 的
+                  // "below_abstract" 位），只在有热评时出现。
+                  if (!landscape && hotBar)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: PlayletHotCommentBar(
+                        comments: widget.hotComments,
+                        onTap: widget.onHotCommentTap,
+                        // 官方 sel&&vis：页面不可见或被弹层遮挡即停表。
+                        active: _appActive && !_overlayOpen && !_panelOpen,
+                      ),
+                    ),
+                  // 标题/原著卡排在操作行上方，文字放大时也不占它的点击区。
+                  if (showTextActions)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: _screenTexts(),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (portraitBrowse && (controls || bandVisible))
+            _catalogBar(insets, compact: catalogStyle),
+          // 短剧竖屏全屏没有横屏底条，出口只剩顶栏返回（3 秒后随控件收起）；
+          // 补一个控件可见时的显式「退出全屏」，位置沿用进度条下方那条贴底的
+          // 窄带（`insets.bottom + 8`）。通用播放器的运输条自带同名按钮，排除。
+          if (widget.shortSeries &&
+              !landscape &&
+              _fullScreen &&
+              controls &&
+              _ready)
+            Positioned(
+              right: insets.right + 16,
+              bottom: insets.bottom + 8,
+              child: _fullscreenPill(),
+            ),
+          // 官方播放页（`apf.xml`）竖屏没有运输条；运输条只剩通用
+          // 播放器（详情页影视）在用，短剧两个朝向都不走它。
+          if (!compact && controls && _ready && !widget.shortSeries)
+            _transport(insets, landscape),
+          if (landscapeBar && _ready && showChrome && (_visible || _seeking))
+            _landscapeBar(insets),
+          // 右侧黑边里的「下一集」卡：只在画面居中完整显示、黑边够宽时出现
+          // （B站横屏同款；番茄官方横屏没有这一项）。
+          if (landscapeBar && _ready && showChrome && (_visible || _seeking))
+            _nextEpisodeCard(window: window, insets: insets),
+          if (!compact &&
+              (_visible || _seeking || bandVisible) &&
+              showChrome &&
+              _ready &&
+              !landscapeBar)
+            Positioned(
+              // Controls leave this Stack while seeking. Keep the outer
+              // layer keyed so the active drag recognizer survives that
+              // sibling change until the finger is released.
+              key: const ValueKey('video-seek-layer'),
+              left: insets.left + (catalogStyle ? 16 : 12),
+              right: insets.right + (catalogStyle ? 16 : 12),
+              // 新栏的 30dp 进度触区止于选集/清屏的 48dp 触区上沿。
+              bottom:
+                  insets.bottom +
+                  (catalogStyle ? 60 : (widget.shortSeries ? 41 : 60)),
+              child: RepaintBoundary(
+                child: ListenableBuilder(
+                  listenable: _timeline,
+                  builder: (context, child) => StorySeekBar(
+                    key: const ValueKey('video-seek'),
+                    value: _progressValue,
+                    enabled: durationMs > 0,
+                    seeking: _seeking,
+                    onStart: _startSeek,
+                    onChanged: (value) => _seekValue.value = value,
+                    onEnd: (value) => unawaited(_finishSeek(value)),
+                    onCancel: _cancelSeek,
+                    trackWidth: catalogStyle ? 4 : 2,
+                    progressColor: widget.shortSeries
+                        ? const Color(0xFFFA6725)
+                        : Colors.white,
+                    trackColor: widget.shortSeries
+                        ? const Color(0x4DFFFFFF)
+                        : Colors.white24,
+                  ),
+                ),
+              ),
+            ),
+          // 暂停态只留官方截图里的半透明大三角（第十七轮对齐）；原先
+          // 三角下的「00:00 / 05:03」时间文字是通用播放器遗产——官方
+          // 布局里没有任何暂停浮层的时间文字（`apktool/res/layout/cjc.xml`
+          // 只有铺满的进度/手势/空注入容器），已删（对照文档 §27）。
+          if (_ready &&
+              !_playbackRequested &&
+              showChrome &&
+              _visible &&
+              !_seeking)
+            Positioned.fromRect(
+              rect: layout.viewport,
+              child: IgnorePointer(
+                child: Center(
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    size: 86,
+                    color: Colors.white.withValues(alpha: .2),
+                  ),
+                ),
+              ),
+            ),
+          if (_seeking)
+            Center(
+              child: IgnorePointer(
+                child: ListenableBuilder(
+                  listenable: _timeline,
+                  builder: (context, child) => Text(
+                    '${_time(Duration(milliseconds: (durationMs * _progressValue).round()))} / ${_time(widget.duration)}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 24,
+                      shadows: [Shadow(blurRadius: 8)],
                     ),
                   ),
-              ],
-            ),
-          ),
-        if (portraitBrowse && (controls || bandVisible))
-          _catalogBar(insets, compact: catalogStyle),
-        // 短剧竖屏全屏没有横屏底条，出口只剩顶栏返回（3 秒后随控件收起）；
-        // 补一个控件可见时的显式「退出全屏」，位置沿用进度条下方那条贴底的
-        // 窄带（`insets.bottom + 8`）。通用播放器的运输条自带同名按钮，排除。
-        if (widget.shortSeries &&
-            !landscape &&
-            _fullScreen &&
-            controls &&
-            _ready)
-          Positioned(
-            right: insets.right + 16,
-            bottom: insets.bottom + 8,
-            child: _fullscreenPill(),
-          ),
-        // 官方播放页（`apf.xml`）竖屏没有运输条；运输条只剩通用
-        // 播放器（详情页影视）在用，短剧两个朝向都不走它。
-        if (!compact && controls && _ready && !widget.shortSeries)
-          _transport(insets, landscape),
-        if (landscapeBar && _ready && showChrome && (_visible || _seeking))
-          _landscapeBar(insets),
-        // 右侧黑边里的「下一集」卡：只在画面居中完整显示、黑边够宽时出现
-        // （B站横屏同款；番茄官方横屏没有这一项）。
-        if (landscapeBar && _ready && showChrome && (_visible || _seeking))
-          _nextEpisodeCard(window: window, insets: insets),
-        if (!compact &&
-            (_visible || _seeking || bandVisible) &&
-            showChrome &&
-            _ready &&
-            !landscapeBar)
-          Positioned(
-            // Controls leave this Stack while seeking. Keep the outer
-            // layer keyed so the active drag recognizer survives that
-            // sibling change until the finger is released.
-            key: const ValueKey('video-seek-layer'),
-            left: insets.left + (catalogStyle ? 16 : 12),
-            right: insets.right + (catalogStyle ? 16 : 12),
-            // 新栏的 30dp 进度触区止于选集/清屏的 48dp 触区上沿。
-            bottom:
-                insets.bottom +
-                (catalogStyle ? 60 : (widget.shortSeries ? 41 : 60)),
-            child: RepaintBoundary(
-              child: ListenableBuilder(
-                listenable: _timeline,
-                builder: (context, child) => StorySeekBar(
-                  key: const ValueKey('video-seek'),
-                  value: _progressValue,
-                  enabled: durationMs > 0,
-                  seeking: _seeking,
-                  onStart: _startSeek,
-                  onChanged: (value) => _seekValue.value = value,
-                  onEnd: (value) => unawaited(_finishSeek(value)),
-                  onCancel: _cancelSeek,
-                  trackWidth: catalogStyle ? 4 : 2,
-                  progressColor: widget.shortSeries
-                      ? const Color(0xFFFA6725)
-                      : Colors.white,
-                  trackColor: widget.shortSeries
-                      ? const Color(0x4DFFFFFF)
-                      : Colors.white24,
                 ),
               ),
             ),
-          ),
-        // 暂停态只留官方截图里的半透明大三角（第十七轮对齐）；原先
-        // 三角下的「00:00 / 05:03」时间文字是通用播放器遗产——官方
-        // 布局里没有任何暂停浮层的时间文字（`apktool/res/layout/cjc.xml`
-        // 只有铺满的进度/手势/空注入容器），已删（对照文档 §27）。
-        if (_ready &&
-            !_playbackRequested &&
-            showChrome &&
-            _visible &&
-            !_seeking)
-          Positioned.fromRect(
-            rect: layout.viewport,
-            child: IgnorePointer(
-              child: Center(
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  size: 86,
-                  color: Colors.white.withValues(alpha: .2),
-                ),
+          if (_boosting)
+            Positioned(
+              // 顶栏行高随字号长高（与 `_topBar` 同源），芯片挂在它下面。
+              top: insets.top + _landscapeTopBarHeight + 8,
+              left: 0,
+              right: 0,
+              child: const Center(
+                child: IgnorePointer(child: Chip(label: Text('2× 加速中'))),
               ),
             ),
-          ),
-        if (_seeking)
-          Center(
-            child: IgnorePointer(
-              child: ListenableBuilder(
-                listenable: _timeline,
-                builder: (context, child) => Text(
-                  '${_time(Duration(milliseconds: (durationMs * _progressValue).round()))} / ${_time(widget.duration)}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    shadows: [Shadow(blurRadius: 8)],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        if (_boosting)
-          Positioned(
-            // 顶栏行高随字号长高（与 `_topBar` 同源），芯片挂在它下面。
-            top: insets.top + _landscapeTopBarHeight + 8,
-            left: 0,
-            right: 0,
-            child: const Center(
-              child: IgnorePointer(child: Chip(label: Text('2× 加速中'))),
-            ),
-          ),
-        // 分屏盒没有面板语义（见 `_buildStage` 开头）：不拦会随 stage 换父级重建、双 attach。
-        if (_panelOpen && _panelDrawer && !compact) ...[
-          // 横屏右侧抽屉（官方截图第二十三轮）：200ms 滑入滑出 + 0.5 遮罩，点遮罩/✕/返回键关闭。
-          Positioned.fill(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: _panelDrawerClosing ? 0.0 : 1.0),
-              duration: const Duration(milliseconds: 200),
-              builder: (context, t, _) => GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => unawaited(_closePanel()),
-                child: ColoredBox(
-                  key: const ValueKey('story-panel-scrim'),
-                  color: Color.fromRGBO(0, 0, 0, 0.5 * t),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: PlayerSidePanel.widthFor(window.width),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: _panelDrawerClosing ? 0.0 : 1.0),
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              builder: (context, t, child) => FractionalTranslation(
-                translation: Offset(1 - t, 0),
-                child: Opacity(opacity: t, child: child!),
-              ),
-              child: StoryEpisodeDrawer(
-                onOpenRelatedSeries: widget.onOpenRelatedSeries == null
-                    ? null
-                    : _openRelatedSeries,
-                episodes: widget.episodes,
-                currentIndex: widget.currentIndex,
-                playingIndex:
-                    widget.playingIndex ??
-                    (_ready ? widget.currentIndex : null),
-                playing: widget.playing,
-                watched: widget.watchedEpisodes,
-                onSelectEpisode: (index) {
-                  unawaited(_closePanel());
-                  unawaited(_selectEpisode(index));
-                },
-                onClose: () => unawaited(_closePanel()),
-              ),
-            ),
-          ),
-        ],
-        if (_panelOpen && !_panelDrawer && !compact) ...[
-          // 官方弹层遮罩：dim 0.5、随面板开合淡入淡出、点遮罩关闭
-          // （`AnimationBottomDialog.java:312-316,604`）。
-          Positioned.fill(
-            child: ListenableBuilder(
-              listenable: _panel,
-              builder: (context, _) {
-                final strength = _panelStrength;
-                return GestureDetector(
+          // 分屏盒没有面板语义（见 `_buildStage` 开头）：不拦会随 stage 换父级重建、双 attach。
+          if (_panelOpen && _panelDrawer && !compact) ...[
+            // 横屏右侧抽屉（官方截图第二十三轮）：200ms 滑入滑出 + 0.5 遮罩，点遮罩/✕/返回键关闭。
+            Positioned.fill(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: _panelDrawerClosing ? 0.0 : 1.0),
+                duration: const Duration(milliseconds: 200),
+                builder: (context, t, _) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => unawaited(_animatePanel(0)),
+                  onTap: () => unawaited(_closePanel()),
                   child: ColoredBox(
                     key: const ValueKey('story-panel-scrim'),
-                    color: Color.fromRGBO(0, 0, 0, 0.5 * strength),
-                  ),
-                );
-              },
-            ),
-          ),
-          Positioned(
-            // 兄弟层增删会让无 key 的面板层同帧重建，controller 被 attach 两次。
-            key: const ValueKey('story-panel-layer'),
-            top: insets.top,
-            left: insets.left,
-            right: insets.right,
-            bottom: 0,
-            // 官方进出场 200ms 位移+淡入（`:268-337`）：位移由 sheet extent 承担，
-            // 透明度跟随进度；child 提升避免每个 extent tick 重建面板子树（0-rebuild 断言）。
-            child: NotificationListener<ScrollNotification>(
-              onNotification: _onPanelScroll,
-              child: ListenableBuilder(
-                listenable: _panel,
-                child: DraggableScrollableSheet(
-                  controller: _panel,
-                  initialChildSize: 0,
-                  minChildSize: 0,
-                  maxChildSize: _panelMaxFraction,
-                  snap: true,
-                  snapSizes: _panelSnapSizes,
-                  shouldCloseOnMinExtent: false,
-                  builder: (context, scroll) => StoryPlayerPanel(
-                    onOpenRelatedSeries: widget.onOpenRelatedSeries == null
-                        ? null
-                        : _openRelatedSeries,
-                    seriesTitle: widget.seriesTitle,
-                    seriesCover: widget.seriesCover,
-                    episodeLabel: widget.episodeLabel,
-                    // 选集面板头部箭头与播放页标题行同一路跳转
-                    // （官方详情入口）。
-                    onOpenSeries: widget.onOpenSeriesDetail,
-                    relateBook: widget.relateBook,
-                    onOpenRelateBook: widget.onOpenRelateBook,
-                    scrollController: scroll,
-                    episodes: widget.episodes,
-                    currentIndex: widget.currentIndex,
-                    playingIndex:
-                        widget.playingIndex ??
-                        (_ready ? widget.currentIndex : null),
-                    playing: widget.playing,
-                    watched: widget.watchedEpisodes,
-                    onSelectEpisode: (index) {
-                      unawaited(_animatePanel(0));
-                      unawaited(_selectEpisode(index));
-                    },
-                    onDragStart: _startPanelDrag,
-                    onDragUpdate: (details) =>
-                        _dragPanel(details, layout.availableHeight),
-                    onDragEnd: _endPanelDrag,
-                    onDragCancel: () => _endPanelDrag(DragEndDetails()),
+                    color: Color.fromRGBO(0, 0, 0, 0.5 * t),
                   ),
                 ),
-                builder: (context, child) =>
-                    Opacity(opacity: _panelStrength, child: child),
               ),
             ),
-          ),
+            Positioned(
+              top: 0,
+              bottom: 0,
+              right: 0,
+              width: PlayerSidePanel.widthFor(window.width),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: _panelDrawerClosing ? 0.0 : 1.0),
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                builder: (context, t, child) => FractionalTranslation(
+                  translation: Offset(1 - t, 0),
+                  child: Opacity(opacity: t, child: child!),
+                ),
+                child: StoryEpisodeDrawer(
+                  onOpenRelatedSeries: widget.onOpenRelatedSeries == null
+                      ? null
+                      : _openRelatedSeries,
+                  episodes: widget.episodes,
+                  currentIndex: widget.currentIndex,
+                  playingIndex:
+                      widget.playingIndex ??
+                      (_ready ? widget.currentIndex : null),
+                  playing: widget.playing,
+                  watched: widget.watchedEpisodes,
+                  onSelectEpisode: (index) {
+                    unawaited(_closePanel());
+                    unawaited(_selectEpisode(index));
+                  },
+                  onClose: () => unawaited(_closePanel()),
+                ),
+              ),
+            ),
+          ],
+          if (_panelOpen && !_panelDrawer && !compact) ...[
+            // 官方弹层遮罩：dim 0.5、随面板开合淡入淡出、点遮罩关闭
+            // （`AnimationBottomDialog.java:312-316,604`）。
+            Positioned.fill(
+              child: ListenableBuilder(
+                listenable: _panel,
+                builder: (context, _) {
+                  final strength = _panelStrength;
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => unawaited(_animatePanel(0)),
+                    child: ColoredBox(
+                      key: const ValueKey('story-panel-scrim'),
+                      color: Color.fromRGBO(0, 0, 0, 0.5 * strength),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Positioned(
+              // 兄弟层增删会让无 key 的面板层同帧重建，controller 被 attach 两次。
+              key: const ValueKey('story-panel-layer'),
+              top: insets.top,
+              left: insets.left,
+              right: insets.right,
+              bottom: 0,
+              // 官方进出场 200ms 位移+淡入（`:268-337`）：位移由 sheet extent 承担，
+              // 透明度跟随进度；child 提升避免每个 extent tick 重建面板子树（0-rebuild 断言）。
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onPanelScroll,
+                child: ListenableBuilder(
+                  listenable: _panel,
+                  child: DraggableScrollableSheet(
+                    controller: _panel,
+                    initialChildSize: 0,
+                    minChildSize: 0,
+                    maxChildSize: _panelMaxFraction,
+                    snap: true,
+                    snapSizes: _panelSnapSizes,
+                    shouldCloseOnMinExtent: false,
+                    builder: (context, scroll) => StoryPlayerPanel(
+                      onOpenRelatedSeries: widget.onOpenRelatedSeries == null
+                          ? null
+                          : _openRelatedSeries,
+                      seriesTitle: widget.seriesTitle,
+                      seriesCover: widget.seriesCover,
+                      episodeLabel: widget.episodeLabel,
+                      // 选集面板头部箭头与播放页标题行同一路跳转
+                      // （官方详情入口）。
+                      onOpenSeries: widget.onOpenSeriesDetail,
+                      relateBook: widget.relateBook,
+                      onOpenRelateBook: widget.onOpenRelateBook,
+                      scrollController: scroll,
+                      episodes: widget.episodes,
+                      currentIndex: widget.currentIndex,
+                      playingIndex:
+                          widget.playingIndex ??
+                          (_ready ? widget.currentIndex : null),
+                      playing: widget.playing,
+                      watched: widget.watchedEpisodes,
+                      onSelectEpisode: (index) {
+                        unawaited(_animatePanel(0));
+                        unawaited(_selectEpisode(index));
+                      },
+                      onDragStart: _startPanelDrag,
+                      onDragUpdate: (details) =>
+                          _dragPanel(details, layout.availableHeight),
+                      onDragEnd: _endPanelDrag,
+                      onDragCancel: () => _endPanelDrag(DragEndDetails()),
+                    ),
+                  ),
+                  builder: (context, child) =>
+                      Opacity(opacity: _panelStrength, child: child),
+                ),
+              ),
+            ),
+          ],
+          if (_statisticsVisible && !statisticsViewport.isEmpty)
+            Positioned.fromRect(
+              rect: PlayerStatisticsOverlay.placement(
+                viewport: statisticsViewport,
+                video: statisticsVideo,
+              ),
+              child: PlayerStatisticsOverlay(
+                player: widget.player,
+                position: _position,
+                duration: widget.duration,
+                playbackRate: _rate,
+                currentIndex: widget.currentIndex,
+                episodeLabel: _episodeNumberLabel,
+                active: !_routeCovered,
+                loadSample: widget.loadSample,
+                displaySize: statisticsVideo.intersect(layout.viewport).size,
+                onClose: () => setState(() => _statisticsVisible = false),
+              ),
+            ),
+          _lockButton(window, insets),
+          // 分屏视频盒的底部紧凑条：时间/进度 + 播放/下一集/倍速/全屏。
+          if (compact && _ready && showChrome && (_visible || _seeking))
+            _compactBar(),
+          // 上下滑亮度/音量的档位 HUD：用独立 notifier 刷新，拖动期间不重建
+          // 画面与控件。
+          if (compact || landscape)
+            ValueListenableBuilder<_GestureHudState?>(
+              valueListenable: _gestureHud,
+              builder: (context, state, _) => state == null
+                  ? const SizedBox.shrink()
+                  : _gestureHudOverlay(state),
+            ),
+          // 首次进分屏的手势提示：Tab 下划线不是唯一线索，横滑与上下滑都
+          // 需要一次明确说明；3.5 秒后自动淡出，不挡控件。
+          if (compact) _splitHintOverlay(),
         ],
-        if (_statisticsVisible && !statisticsViewport.isEmpty)
-          Positioned.fromRect(
-            rect: PlayerStatisticsOverlay.placement(
-              viewport: statisticsViewport,
-              video: statisticsVideo,
-            ),
-            child: PlayerStatisticsOverlay(
-              player: widget.player,
-              position: _position,
-              duration: widget.duration,
-              playbackRate: _rate,
-              currentIndex: widget.currentIndex,
-              episodeLabel: _episodeNumberLabel,
-              active: !_routeCovered,
-              loadSample: widget.loadSample,
-              displaySize: statisticsVideo.intersect(layout.viewport).size,
-              onClose: () => setState(() => _statisticsVisible = false),
-            ),
-          ),
-        _lockButton(window, insets),
-        // 分屏视频盒的底部紧凑条：时间/进度 + 播放/下一集/倍速/全屏。
-        if (compact && _ready && showChrome && (_visible || _seeking))
-          _compactBar(),
-        // 上下滑亮度/音量的档位 HUD：用独立 notifier 刷新，拖动期间不重建
-        // 画面与控件。
-        if (compact || landscape)
-          ValueListenableBuilder<_GestureHudState?>(
-            valueListenable: _gestureHud,
-            builder: (context, state, _) => state == null
-                ? const SizedBox.shrink()
-                : _gestureHudOverlay(state),
-          ),
-        // 首次进分屏的手势提示：Tab 下划线不是唯一线索，横滑与上下滑都
-        // 需要一次明确说明；3.5 秒后自动淡出，不挡控件。
-        if (compact) _splitHintOverlay(),
       ],
     );
   }
@@ -3270,7 +3329,10 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// Auto uses available pane space, not device identity. Narrow portrait
   /// windows retain the existing stacked layout for wide sources.
   bool _shouldUseSplit(Size window, EdgeInsets insets) {
-    if (widget.splitPanel == null || !widget.shortSeries || _fullScreen) {
+    if (_pictureInPicture ||
+        widget.splitPanel == null ||
+        !widget.shortSeries ||
+        _fullScreen) {
       return false;
     }
     if (_sourceKnown) {
@@ -3969,7 +4031,20 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                       ),
                     ),
             ),
+            if (widget.showPictureInPictureButton) ...[
+              IconButton(
+                key: const ValueKey('player-pip-button'),
+                tooltip: '小窗',
+                onPressed: widget.onEnterPictureInPicture,
+                icon: const Icon(
+                  Icons.picture_in_picture_alt_rounded,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
             IconButton(
+              key: const ValueKey('player-more-button'),
               tooltip: '更多',
               onPressed: _showSettingsPanel,
               icon: const Icon(Icons.more_vert, color: Colors.white),

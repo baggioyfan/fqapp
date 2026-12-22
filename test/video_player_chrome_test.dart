@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -10,11 +11,14 @@ import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
+import 'package:fqapp/services/pip_service.dart';
+import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/short_series_font_scale.dart';
 import 'package:fqapp/widgets/player/playlet_danmaku_settings.dart';
 import 'package:fqapp/widgets/player/player_cover.dart';
+import 'package:fqapp/widgets/player/player_toast.dart';
 import 'package:fqapp/widgets/player/story_seek_bar.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
@@ -2202,6 +2206,115 @@ void main() {
       await player.dispose();
     },
   );
+
+  testWidgets('PiP keeps video and hides player overlays and controls', (
+    tester,
+  ) async {
+    const pipChannel = MethodChannel('app/pip-widget-test');
+    const codec = StandardMethodCodec();
+    final pipService = PipService.forTesting(pipChannel, isAndroid: () => true);
+    final player = FakeNativePlayer()..isPlaying = true;
+
+    void expectTopRightPip() {
+      final top = tester.getRect(find.byKey(const ValueKey('player-top-bar')));
+      final pip = tester.getRect(
+        find.byKey(const ValueKey('player-pip-button')),
+      );
+      final more = tester.getRect(
+        find.byKey(const ValueKey('player-more-button')),
+      );
+      expect(pip.center.dx, greaterThan(top.center.dx));
+      expect(pip.center.dy, more.center.dy);
+      expect(more.right, top.right);
+      expect(more.left - pip.right, greaterThanOrEqualTo(8));
+      for (final rect in [pip, more]) {
+        expect(rect.width, greaterThanOrEqualTo(44));
+        expect(rect.height, greaterThanOrEqualTo(44));
+      }
+    }
+
+    Future<void> sendChanged(bool value) async {
+      ByteData? reply;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        pipChannel.name,
+        codec.encodeMethodCall(MethodCall('changed', value)),
+        (response) => reply = response,
+      );
+      expect(reply, isNotNull);
+      expect(codec.decodeEnvelope(reply!), isNull);
+    }
+
+    try {
+      await tester.pumpWidget(
+        _app(
+          player,
+          shortSeries: true,
+          pictureInPictureMode: pipService.inPictureInPicture,
+          showPictureInPictureButton: true,
+          danmaku: const [PlayletComment(id: 'pip-danmaku', text: '弹幕')],
+          layoutMode: PlayerLayoutMode.split,
+          splitPanel: const ColoredBox(
+            key: ValueKey('pip-test-split-panel'),
+            color: Colors.blue,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(
+        find.byKey(const ValueKey('pip-test-split-panel')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('player-top-bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsOneWidget);
+      expectTopRightPip();
+      expect(
+        find.byKey(const ValueKey('player-danmaku-layer')),
+        findsOneWidget,
+      );
+      PlayerToast.show(
+        tester.element(find.byKey(const ValueKey('video-frame'))),
+        '进入画中画前的提示',
+      );
+      await tester.pump();
+      expect(find.text('进入画中画前的提示'), findsOneWidget);
+
+      await sendChanged(true);
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('video-frame')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-top-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsNothing);
+      expect(find.byKey(const ValueKey('player-more-button')), findsNothing);
+      expect(find.byKey(const ValueKey('player-danmaku-layer')), findsNothing);
+      expect(find.byKey(const ValueKey('pip-test-split-panel')), findsNothing);
+      expect(find.text('进入画中画前的提示'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(player.calls.where((call) => call == 'pause'), isEmpty);
+
+      await sendChanged(false);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('player-top-bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('player-danmaku-layer')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('pip-test-split-panel')),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    } finally {
+      pipService.resetForTesting();
+    }
+  });
 }
 
 class _RateAcknowledgementPlayer extends FakeNativePlayer {
@@ -2258,6 +2371,11 @@ Widget _app(
   VoidCallback? onOpenOfflineCache,
   VoidCallback? onToggleDanmaku,
   ValueChanged<DanmakuSettings>? onDanmakuSettingsChanged,
+  List<PlayletComment> danmaku = const [],
+  PlayerLayoutMode layoutMode = PlayerLayoutMode.immersive,
+  Widget? splitPanel,
+  ValueListenable<bool>? pictureInPictureMode,
+  bool showPictureInPictureButton = false,
 }) => MaterialApp(
   builder: (context, child) => MediaQuery(
     data: MediaQuery.of(
@@ -2304,6 +2422,11 @@ Widget _app(
       onQualitySelected: qualitySelections?.add,
       onToggleDanmaku: onToggleDanmaku,
       onDanmakuSettingsChanged: onDanmakuSettingsChanged,
+      danmaku: danmaku,
+      layoutMode: layoutMode,
+      splitPanel: splitPanel,
+      pictureInPictureMode: pictureInPictureMode,
+      showPictureInPictureButton: showPictureInPictureButton,
       child: const ColoredBox(color: Colors.black),
     ),
   ),

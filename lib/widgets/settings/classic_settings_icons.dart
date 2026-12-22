@@ -43,7 +43,6 @@ IconData classicSettingsIcon(String title, IconData fallback) =>
       '后台听书与保活' => LucideIcons.headphones,
       '听书变速引擎' => LucideIcons.gauge,
       '开启应用时默认静音' => LucideIcons.volume_x,
-      '切后台悬浮窗播放' => LucideIcons.picture_in_picture_2,
       '视频解码器' => LucideIcons.video,
       '清空历史' => LucideIcons.trash,
       _ => fallback,

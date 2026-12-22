@@ -46,6 +46,7 @@ import 'services/drama_feature_preferences.dart';
 import 'services/audio_preferences.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
+import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
 import 'services/boss_key_preferences.dart';
@@ -92,6 +93,18 @@ Future<void> main() async {
   // 噪声里。因此整条启动流程收进同一个受保护的 Zone。
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    // Explicitly clear Android's previous auto-enter parameters before playback.
+    unawaited(PipService.instance.update(auto: false, width: 16, height: 9));
+    unawaited(
+      PlayerPreferences.disableAutomaticWindows().catchError(
+        (Object error, StackTrace stack) => AppLog.w(
+          'startup',
+          '清理自动小窗旧设置失败，功能仍强制关闭',
+          error: error,
+          stack: stack,
+        ),
+      ),
+    );
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
     try {
       await _prepareRuntime();
@@ -282,8 +295,6 @@ Future<void> _loadLocalData() async {
   // 短剧「边看边往后缓存」的开关与集数：同一条装配链里读，避免播放页
   // 起来时还没加载完、拿默认值把用户关掉的开关又打开。
   unawaited(DramaCachePreferences.instance.load());
-  // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
-  unawaited(PlayerPreferences.loadFloatingWindow());
   // 桌面端老板键偏好与全局热键监听：可选能力，失败只退化为未启用。
   if (isBossKeyHost) {
     unawaited(

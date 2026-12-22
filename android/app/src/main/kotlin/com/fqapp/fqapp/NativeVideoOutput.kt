@@ -13,9 +13,9 @@ import io.flutter.view.TextureRegistry
  *   from the ImageReader producer to a legacy SurfaceTexture entry so the
  *   decoder's crop rect applies instead of drawing stride padding as a green
  *   bar.
- * - [floating] — the #24 background floating window: the decoder temporarily
- *   renders to the overlay's SurfaceView and comes back to whichever Flutter
- *   surface is current when playback returns.
+ * - [pictureInPictureSurface] — the Android native PiP PlatformView SurfaceView:
+ *   while attached the decoder renders to that surface instead of the Flutter
+ *   texture, and returns to the current Flutter surface when it detaches.
  */
 internal class NativeVideoOutput(
     private val player: Player,
@@ -26,26 +26,22 @@ internal class NativeVideoOutput(
     private var surfaceTextureEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var surfaceTextureSurface: Surface? = null
     private var swapped = false
+    private var pictureInPictureSurface: Surface? = null
+    private var pictureInPictureGeneration = -1L
+    var surfaceGeneration = 0L
+        private set
 
     /**
      * 解码器当前绑定的那个 Surface（`setVideoSurface` 的实参）。
      *
      * 只用来回答一件事：清理时该不该 `clearVideoSurface()`。清理回调可能在
-     * 解码器已经换到别的 Surface（悬浮窗、软解换 SurfaceTexture）之后才到，
+     * 解码器已经换到别的 Surface（画中画、软解换 SurfaceTexture）之后才到，
      * 那时再清一次会把刚刚绑好的那一份打掉，界面就是黑的。
      */
     private var boundSurface: Surface? = null
 
     /** 最近一次从 producer 拿到的 Surface，用于和 [boundSurface] 比身份。 */
     private var producerSurface: Surface? = null
-
-    /**
-     * True while the decoder renders to the floating overlay instead of the
-     * Flutter texture. While floating, producer callbacks must not clear the
-     * overlay surface; they only record that the Flutter surface needs a
-     * rebind when playback returns.
-     */
-    private var floating = false
 
     val textureId: Long
         get() = surfaceTextureEntry?.id() ?: producer.id()
@@ -58,11 +54,12 @@ internal class NativeVideoOutput(
 
     override fun onSurfaceAvailable() {
         if (released || swapped) return
-        if (floating) {
+        if (pictureInPictureSurface != null) {
             needsSurface = false
             return
         }
         if (!needsSurface) return
+        surfaceGeneration++
         // A restored producer may return a different Surface. Never keep the
         // Surface returned before cleanup or bind it back to the decoder.
         val surface = producer.surface
@@ -76,52 +73,75 @@ internal class NativeVideoOutput(
         // Producer callbacks no longer own the replacement SurfaceTexture.
         if (released || swapped) return
         needsSurface = true
-        // While floating the overlay owns the surface; only remember that the
-        // Flutter side will need a rebind later.
-        if (floating) {
-            producerSurface = null
-            return
-        }
-        // 只在解码器确实还绑在 producer 那个 Surface 上时才清：换到悬浮窗或
+        surfaceGeneration++
+        // 只在解码器确实还绑在 producer 那个 Surface 上时才清：换到画中画或
         // 软解 SurfaceTexture 之后清一次，等于把还在用的输出打掉。
         if (boundSurface != null && boundSurface === producerSurface) {
-            player.clearVideoSurface()
-            boundSurface = null
+            unbindPlayerSurface()
         }
         producerSurface = null
     }
 
-    /** Detach the Flutter texture so the decoder can render to the floating overlay. */
-    fun detachForFloating() {
-        if (released) return
-        floating = true
-        player.clearVideoSurface()
-        boundSurface = null
+    /** Bind the decoder to the full-page PlatformView SurfaceView. */
+    fun attachPictureInPictureSurface(surface: Surface): Long {
+        if (released) return -1L
+        surfaceGeneration++
+        if (!surface.isValid) return -1L
+        val previous = pictureInPictureSurface
+        pictureInPictureSurface = surface
+        pictureInPictureGeneration = surfaceGeneration
+        val bound = bindPlayerSurface(surface)
+        if (!bound) {
+            pictureInPictureSurface = null
+            pictureInPictureGeneration = -1L
+            attachFlutterSurface()
+        }
+        if (previous != null && previous !== surface) {
+            if (boundSurface === previous) unbindPlayerSurface()
+        }
+        return pictureInPictureGeneration
     }
 
-    /** Bind the decoder to the floating overlay's surface. */
-    fun attachFloating(surface: Surface) {
-        if (released) return
-        bindPlayerSurface(surface)
+    /** Restore the Flutter output only when this exact SurfaceView is detached. */
+    @JvmOverloads
+    fun detachPictureInPictureSurface(
+        surface: Surface,
+        generation: Long = pictureInPictureGeneration,
+        reason: String = "picture_in_picture_surface_detached",
+    ) {
+        if (released || pictureInPictureSurface !== surface ||
+            pictureInPictureGeneration != generation
+        ) {
+            return
+        }
+        surfaceGeneration++
+        pictureInPictureSurface = null
+        pictureInPictureGeneration = -1L
+        attachFlutterSurface()
+        if (boundSurface === surface) unbindPlayerSurface()
     }
 
-    /**
-     * Return the decoder to the Flutter texture. If the Flutter surface was
-     * cleaned up while floating, [needsSurface] stays true and the next
-     * [onSurfaceAvailable] rebinds it; otherwise rebind immediately.
-     */
-    fun restoreFromFloating() {
-        if (released) return
-        floating = false
-        player.clearVideoSurface()
-        boundSurface = null
-        // After a #2 swap the current Flutter surface is the SurfaceTexture
-        // entry, not the producer.
-        if (needsSurface) return
+    fun isSurfaceGenerationCurrent(generation: Long, reason: String): Boolean =
+        !released && generation == surfaceGeneration
+
+    private fun attachFlutterSurface() {
+        if (released || pictureInPictureSurface != null) return
+        if (needsSurface) {
+            unbindPlayerSurface()
+            return
+        }
         if (swapped) {
-            surfaceTextureSurface?.let { bindPlayerSurface(it) }
+            val surface = surfaceTextureSurface
+            if (surface == null) {
+                unbindPlayerSurface()
+            } else {
+                bindPlayerSurface(surface)
+            }
         } else {
-            bindPlayerSurface(producer.surface)
+            val surface = producerSurface ?: producer.surface.also {
+                producerSurface = it
+            }
+            needsSurface = !bindPlayerSurface(surface)
         }
     }
 
@@ -140,11 +160,14 @@ internal class NativeVideoOutput(
         textureRegistry: TextureRegistry
     ): Long? {
         if (released || swapped) return null
+        surfaceGeneration++
         val entry = textureRegistry.createSurfaceTexture()
         val surface = Surface(entry.surfaceTexture())
         try {
-            if (!floating) player.setVideoSurface(surface)
-            if (!floating) boundSurface = surface
+            check(surface.isValid) { "Replacement SurfaceTexture is not valid" }
+            if (pictureInPictureSurface == null) {
+                bindPlayerSurface(surface)
+            }
         } catch (error: Throwable) {
             try {
                 surface.release()
@@ -170,6 +193,7 @@ internal class NativeVideoOutput(
             producer.release()
         } catch (_: Throwable) {
         }
+        producerSurface = null
         return entry.id()
     }
 
@@ -190,18 +214,28 @@ internal class NativeVideoOutput(
         return true
     }
 
+    private fun unbindPlayerSurface() {
+        player.clearVideoSurface()
+        boundSurface = null
+    }
+
     fun rotationCorrection(formatRotationDegrees: Int): Int =
-        if (swapped) 0
+        if (pictureInPictureSurface != null &&
+            formatRotationDegrees in listOf(90, 180, 270)
+        ) formatRotationDegrees
+        else if (swapped) 0
         else if (!producer.handlesCropAndRotation() &&
             formatRotationDegrees in listOf(90, 180, 270)
         ) formatRotationDegrees else 0
 
     /** 诊断用：producer 是否已代劳裁剪与旋转（决定上面那条分支）。 */
     fun handlesCropAndRotation(): Boolean =
-        swapped || producer.handlesCropAndRotation()
+        if (pictureInPictureSurface != null) false
+        else swapped || producer.handlesCropAndRotation()
 
     fun release() {
         if (released) return
+        surfaceGeneration++
         released = true
         try {
             if (!swapped) producer.setCallback(null)
@@ -220,6 +254,7 @@ internal class NativeVideoOutput(
                 } else {
                     producer.release()
                 }
+                producerSurface = null
             }
         }
     }
