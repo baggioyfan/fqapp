@@ -4,6 +4,10 @@ import 'api_client.dart';
 
 typedef BookDirectoryLoader = Future<List<Chapter>> Function(String bookId);
 typedef BookChapterCountLoader = Future<int> Function(String bookId);
+typedef BookUpdateBatchLoader =
+    Future<Map<String, BookUpdateSnapshot>> Function(List<String> bookIds);
+typedef BookUpdateSnapshotLoader =
+    Future<BookUpdateSnapshot> Function(String bookId);
 
 Future<List<Chapter>> loadBookDirectory(String bookId) async =>
     (await ApiClient.instance.directoryChapters(

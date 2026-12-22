@@ -4,6 +4,7 @@ import 'package:hive_ce/hive.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
+import 'cover_url_expiry.dart';
 import 'encrypted_hive.dart';
 import 'webdav_auto_sync.dart';
 
@@ -12,7 +13,24 @@ class ShelfRecord {
   final MediaItem item;
   final DateTime addedAt;
 
-  const ShelfRecord({required this.item, required this.addedAt});
+  /// 用户手动改过的字段名（如 cover/title），自动回填不得覆盖。
+  final Set<String> editedFields;
+
+  const ShelfRecord({
+    required this.item,
+    required this.addedAt,
+    this.editedFields = const <String>{},
+  });
+
+  ShelfRecord copyWith({
+    MediaItem? item,
+    DateTime? addedAt,
+    Set<String>? editedFields,
+  }) => ShelfRecord(
+    item: item ?? this.item,
+    addedAt: addedAt ?? this.addedAt,
+    editedFields: editedFields ?? this.editedFields,
+  );
 }
 
 /// The device-local 加入书架 collection.
@@ -82,6 +100,36 @@ class ShelfStore {
       ShelfIdentity.storageKeyFor(kind, id, source: source);
 
   static String keyOf(MediaItem item) => ShelfIdentity.storageKeyOf(item);
+
+  ShelfRecord? recordOfKey(String storageKey) {
+    final box = _openBox;
+    if (box == null) return null;
+    final raw = box.get(storageKey);
+    if (raw is! Map) return null;
+    final item = _itemFrom(raw, storageKey: storageKey);
+    if (item == null) return null;
+    return ShelfRecord(
+      item: item,
+      addedAt: _addedAt(raw) ?? DateTime(1970),
+      editedFields: _editedFields(raw),
+    );
+  }
+
+  ShelfRecord? recordOf(MediaItem item) => recordOfKey(keyOf(item));
+
+  Future<void> updateRecord(ShelfRecord record) async {
+    final box = _openBox;
+    if (box == null) return;
+    final map = Map<String, dynamic>.from(
+      _recordOf(record.item, record.addedAt),
+    );
+    if (record.editedFields.isNotEmpty) {
+      map['editedFields'] = record.editedFields.toList()..sort();
+    }
+    await box.put(keyOf(record.item), map);
+    _revision.value++;
+    _markSyncDirty();
+  }
 
   /// The source-qualified identity without the `shelf_v1:` storage prefix.
   static String contentKeyOf(MediaItem item) =>
@@ -446,11 +494,19 @@ class ShelfStore {
   /// Backfills missing title/cover/author on an existing shelf record (for
   /// example, books imported without detail metadata) without overwriting
   /// user-edited fields or already-populated real values.
+  ///
+  /// For `cover`, an expired/expiring signed CDN URL (`x-expires`) is refreshed
+  /// automatically; when [refreshCover] is `true` (fresh metadata from detail
+  /// or update probes), a non-user-edited remote cover is also updated when the
+  /// upstream asset URL changes.
   Future<bool> backfillMetadata(
     MediaItem item, {
     String? title,
     String? cover,
     String? author,
+    String? ep,
+    bool refreshCover = false,
+    DateTime? now,
   }) async {
     final box = _openBox;
     if (box == null) return false;
@@ -474,8 +530,21 @@ class ShelfStore {
     }
 
     maybeFill('title', title);
-    maybeFill('cover', cover);
+    if (!edited.contains('cover')) {
+      final incomingCover = cover?.trim() ?? '';
+      final currentCover = next['cover']?.toString().trim() ?? '';
+      if (shouldReplaceShelfCover(
+        currentCover,
+        incomingCover,
+        allowReplaceValid: refreshCover,
+        now: now,
+      )) {
+        next['cover'] = incomingCover;
+        changed = true;
+      }
+    }
     maybeFill('author', author);
+    maybeFill('ep', ep);
     if (!changed) return false;
     await box.put(key, next);
     _revision.value++;

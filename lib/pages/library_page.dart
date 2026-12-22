@@ -17,6 +17,7 @@ import '../services/app_style_tokens.dart';
 import '../services/app_theme.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_updates.dart';
+import '../services/cover_url_expiry.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/shell_visibility.dart';
 import '../services/classic_shelf_layout.dart';
@@ -128,6 +129,8 @@ class LibraryPage extends StatefulWidget {
   final Future<ConnectivityView> Function()? connectivity;
   final BookDirectoryLoader? directoryLoader;
   final BookChapterCountLoader? chapterCountLoader;
+  final BookUpdateBatchLoader? updateBatchLoader;
+  final BookUpdateSnapshotLoader? updateSnapshotLoader;
 
   /// 后台检查目录更新的最短间隔；下拉刷新总是强制检查。测试可传
   /// [Duration.zero]，让每次可见 / 回前台都真正重查。
@@ -151,6 +154,8 @@ class LibraryPage extends StatefulWidget {
     this.connectivity,
     this.directoryLoader,
     this.chapterCountLoader,
+    this.updateBatchLoader,
+    this.updateSnapshotLoader,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
     this.debugVisibleProjectionBuildCount,
@@ -628,8 +633,16 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       }
     }
     books.sort((a, b) {
-      final aMissing = a.title.isEmpty || a.title == '未知作品' || a.cover.isEmpty;
-      final bMissing = b.title.isEmpty || b.title == '未知作品' || b.cover.isEmpty;
+      final aMissing =
+          a.title.isEmpty ||
+          a.title == '未知作品' ||
+          a.cover.isEmpty ||
+          isCoverUrlExpiredOrExpiring(a.cover);
+      final bMissing =
+          b.title.isEmpty ||
+          b.title == '未知作品' ||
+          b.cover.isEmpty ||
+          isCoverUrlExpiredOrExpiring(b.cover);
       if (aMissing == bMissing) return 0;
       return aMissing ? -1 : 1;
     });
@@ -657,14 +670,18 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _load();
       changed = false;
     }
-    if (widget.cacheStore == null || widget.chapterCountLoader != null) {
+    final hasCustomNetworkLoader =
+        widget.chapterCountLoader != null ||
+        widget.updateBatchLoader != null ||
+        widget.updateSnapshotLoader != null;
+    if (widget.cacheStore == null || hasCustomNetworkLoader) {
       final network = await (widget.connectivity ?? probeConnectivity)();
       if (network?.online == true) {
         if (widget.chapterCountLoader != null) {
           // 自定义 loader（测试与插件）只有单本入口，保持逐本小批并发。
           changed |= await _probeUpdatesOneByOne(books);
         } else {
-          // 官方批量详情：100 本一个请求，替代「每本一次 detail」的 N+1。
+          // 优先批量详情（100 本/请求），失败或返回空时自动降级回逐本 `/detail`。
           changed |= await _probeUpdatesBatch(books);
         }
       }
@@ -697,50 +714,117 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     return changed;
   }
 
-  /// 批量探测：一轮 `bookapi/multi-detail` 拿回 100 本的总章数与缺省元数据。
-  ///
-  /// 抓包里官方书架就是这么做的（14 次批量详情支撑整页列表），比逐本打
-  /// `/detail` 少两个数量级的请求；单批失败直接跳过这一批，不再逐本重试。
+  /// 批量探测：优先一轮 `bookapi/multi-detail` 拿回 100 本的总章数与最新元数据；
+  /// 当批量端点抛错或返回空映射时，记诊断日志并自动降级回逐本 `/detail` 探测，
+  /// 避免上游批量端点受限时整页更新角标静默失效。
   Future<bool> _probeUpdatesBatch(List<MediaItem> books) async {
+    final batchLoader = widget.updateBatchLoader ?? loadBookUpdateSnapshots;
+    final singleLoader = widget.updateSnapshotLoader ?? loadBookUpdateSnapshot;
     var changed = false;
+    var batchUnavailable = false;
+
     for (var start = 0; start < books.length; start += _updateProbeBatchSize) {
       if (!mounted || !_visible) break;
       final batch = books
           .skip(start)
           .take(_updateProbeBatchSize)
           .toList(growable: false);
-      final Map<String, BookUpdateSnapshot> snapshots;
-      try {
-        snapshots = await loadBookUpdateSnapshots([
-          for (final item in batch) item.id,
-        ]);
-      } catch (_) {
-        // 整批失败不影响其它批次，也不阻塞书架渲染。
+      if (batchUnavailable) {
+        changed |= await _probeSnapshotsOneByOne(batch, singleLoader);
         continue;
       }
-      if (!mounted) break;
-      for (final item in batch) {
-        final snap = snapshots[item.id];
-        if (snap == null) continue;
-        if (item.title.isEmpty ||
-            item.title == '未知作品' ||
-            item.cover.isEmpty ||
-            item.author.isEmpty) {
-          await ShelfStore.instance.backfillMetadata(
-            item,
-            title: snap.title,
-            cover: snap.cover,
-            author: snap.author,
-          );
-          if (!mounted) break;
+
+      Map<String, BookUpdateSnapshot>? snapshots;
+      try {
+        snapshots = await batchLoader([for (final item in batch) item.id]);
+      } catch (error, stack) {
+        AppLog.w(
+          'shelf',
+          '批量更新探测失败（${batch.length} 本），回退逐本探测',
+          error: error,
+          stack: stack,
+        );
+        batchUnavailable = true;
+      }
+      if (!mounted || !_visible) break;
+
+      if (snapshots != null) {
+        final hasMatch = batch.any((item) => snapshots!.containsKey(item.id));
+        if (!hasMatch) {
+          AppLog.w('shelf', '批量更新探测返回空结果（${batch.length} 本），回退逐本探测');
+          batchUnavailable = true;
         }
-        if (snap.chapterCount <= 0) continue;
-        changed |= _applyChapterCount(item, snap.chapterCount);
+      }
+
+      if (batchUnavailable) {
+        changed |= await _probeSnapshotsOneByOne(batch, singleLoader);
+        continue;
+      }
+
+      for (final item in batch) {
+        final snap = snapshots![item.id];
+        if (snap == null) continue;
+        changed |= await _applyUpdateSnapshot(item, snap);
       }
       // 把解码与落库的 CPU 让回 UI 线程。
       await Future<void>.delayed(Duration.zero);
     }
     return changed;
+  }
+
+  Future<bool> _probeSnapshotsOneByOne(
+    List<MediaItem> books,
+    BookUpdateSnapshotLoader loader,
+  ) async {
+    var changed = false;
+    for (var i = 0; i < books.length; i += 3) {
+      if (!mounted || !_visible) break;
+      await Future.wait(
+        books.skip(i).take(3).map((item) async {
+          try {
+            final snap = await loader(item.id);
+            if (!mounted) return;
+            changed |= await _applyUpdateSnapshot(item, snap);
+          } catch (error, stack) {
+            AppLog.w(
+              'shelf',
+              '单本更新探测失败: ${item.id}',
+              error: error,
+              stack: stack,
+            );
+          }
+        }),
+      );
+    }
+    return changed;
+  }
+
+  Future<bool> _applyUpdateSnapshot(
+    MediaItem item,
+    BookUpdateSnapshot snap,
+  ) async {
+    final countChanged = mounted && snap.chapterCount > 0
+        ? _applyChapterCount(item, snap.chapterCount)
+        : false;
+    final needsMetadata =
+        item.title.isEmpty ||
+        item.title == '未知作品' ||
+        item.author.isEmpty ||
+        shouldReplaceShelfCover(
+          item.cover,
+          snap.cover,
+          allowReplaceValid: true,
+        );
+    if (needsMetadata && ShelfStore.instance.isReady) {
+      await ShelfStore.instance.backfillMetadata(
+        item,
+        title: snap.title,
+        cover: snap.cover,
+        author: snap.author,
+        refreshCover: true,
+      );
+    }
+    return countChanged;
   }
 
   bool _applyChapterCount(MediaItem item, int count) {

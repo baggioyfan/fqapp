@@ -605,6 +605,7 @@ class _DetailPageState extends State<DetailPage> {
           title: nextBook.title,
           cover: nextBook.cover,
           author: nextBook.author.name,
+          refreshCover: true,
         ),
       );
     }
@@ -617,6 +618,15 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || generation != _loadGeneration) return;
     if (series.value case final SeriesDetail loaded) {
       setState(() => _series = loaded);
+      if (loaded.cover.isNotEmpty && true) {
+        unawaited(
+          ShelfStore.instance.backfillMetadata(
+            widget.item,
+            cover: loaded.cover,
+            refreshCover: true,
+          ),
+        );
+      }
     }
   }
 
