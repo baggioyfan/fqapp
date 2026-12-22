@@ -336,7 +336,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         await (widget.contentLoader?.call(episode) ??
             ApiClient.instance.content(
               episode.itemId,
-              tab: '短剧',
+              tab: widget.kind == 'manju' ? '漫剧' : '短剧',
               mode: 'stream',
             )),
       ),
