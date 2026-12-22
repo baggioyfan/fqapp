@@ -169,6 +169,12 @@ class _ReaderPageScrollPhysics extends PageScrollPhysics {
 class ReaderPagedViewState extends State<ReaderPagedView>
     with TickerProviderStateMixin {
   late PageController _controller = _newController();
+
+  /// 卷页覆盖层的宿主：通过 [OverlayPortal] 渲染到根 [Overlay]，脱离阅读区
+  /// （SafeArea/页脚/内边距）约束，铺满整屏；页面内容仍按原排版区域显示。
+  final OverlayPortalController _curlPortalController = OverlayPortalController(
+    debugLabel: 'reader-turn-overlay',
+  );
   bool _turning = false;
   bool _boundaryPending = false;
   bool _edgeNotified = false;
@@ -227,6 +233,11 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       vsync: this,
       duration: const Duration(milliseconds: 300),
     )..addStatusListener(_onCurlStatus);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_curlPortalController.isShowing) {
+        _curlPortalController.show();
+      }
+    });
 
     // The chapter load swaps the whole content subtree, so a boundary turn
     // usually arrives as a fresh mount and never reaches didUpdateWidget.
@@ -735,18 +746,61 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   Widget build(BuildContext context) {
     final turn = widget.chapterTurn;
     // Keep the pager mounted when overlays appear or disappear, preserving its page.
-    // 章节内卷页覆盖层：IgnorePointer，不拦截跟手拖拽；覆盖层内的
-    // AnimatedBuilder 只重建卷页子树，不重建整个 PageView。
-    return Stack(
+    // 翻页覆盖层：IgnorePointer，不拦截跟手拖拽；覆盖层内的
+    // AnimatedBuilder 只重建翻页子树，不重建整个 PageView。
+    // 只有仿真卷页（curl）通过 OverlayPortal 渲染到根 Overlay，不受
+    // SafeArea/ClipRect/页脚约束，卷页效果铺满整屏；页面内容仍在原区域。
+    final fullscreenCurl = widget.turnStyle == ReaderPageTurnStyle.curl;
+    final content = Stack(
       fit: StackFit.expand,
       children: [
         _wrapPageDrag(_buildPager()),
-        if (_curlTurn != null)
+        if (!fullscreenCurl && _curlTurn != null)
           Positioned.fill(child: IgnorePointer(child: _buildCurlOverlay())),
-        if (turn != null && _animatesChapterTurn)
+        if (!fullscreenCurl && turn != null && _animatesChapterTurn)
           Positioned.fill(
             child: IgnorePointer(child: _buildChapterTurnOverlay(turn)),
           ),
+      ],
+    );
+    return OverlayPortal(
+      controller: _curlPortalController,
+      overlayChildBuilder: (overlayContext) {
+        if (!fullscreenCurl) return const SizedBox.shrink();
+        return Positioned.fill(
+          child: IgnorePointer(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_curlTurn != null) _buildCurlOverlay(),
+                if (turn != null && _animatesChapterTurn)
+                  _buildChapterTurnOverlay(turn),
+              ],
+            ),
+          ),
+        );
+      },
+      child: ClipRect(child: content),
+    );
+  }
+
+  /// 把一页包装成「全屏纸张」：翻页覆盖层渲染在根 Overlay 处（全屏约束），
+  /// 页面本身要摆回 [ReaderPagedView] 的实际屏幕位置，否则动画期间文字会跳位。
+  Widget _buildFullscreenPage(Widget page) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return page;
+    final origin = box.localToGlobal(Offset.zero);
+    final size = box.size;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned(
+          left: origin.dx,
+          top: origin.dy,
+          width: size.width,
+          height: size.height,
+          child: page,
+        ),
       ],
     );
   }
@@ -758,8 +812,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     return AnimatedBuilder(
       animation: _curlAnimation,
       builder: (context, _) => ReaderPageCurl(
-        outgoing: _pageWidget(turn.fromIndex),
-        incoming: _pageWidget(turn.toIndex),
+        outgoing: _buildFullscreenPage(_pageWidget(turn.fromIndex)),
+        incoming: _buildFullscreenPage(_pageWidget(turn.toIndex)),
         progress: _curlAnimation.value,
         forward: turn.direction >= 0,
         backgroundColor: widget.backgroundColor,
@@ -926,8 +980,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       return AnimatedBuilder(
         animation: _chapterTurnAnimation,
         builder: (context, _) => ReaderPageCurl(
-          outgoing: outgoingPage,
-          incoming: incomingPage,
+          outgoing: _buildFullscreenPage(outgoingPage),
+          incoming: _buildFullscreenPage(incomingPage),
           progress: _chapterTurnAnimation.value,
           forward: forward,
           backgroundColor: widget.backgroundColor,
