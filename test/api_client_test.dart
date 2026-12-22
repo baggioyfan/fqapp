@@ -546,6 +546,105 @@ void main() {
       },
     );
   }
+
+  group('HAR batch endpoints', () {
+    ApiClient client(Future<http.Response> Function(http.Request) handler) =>
+        ApiClient(
+          client: MockClient((request) async {
+            return handler(request);
+          }),
+          baseUrl: 'http://localhost:9000',
+        );
+
+    test('readerStrategy parses the end-of-book switch', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response(
+          '{"code":0,"data":{"book_end_strategy":{"enable_recommend":true}}}',
+          200,
+        );
+      });
+      final strategy = await api.readerStrategy('7276384138653862966');
+      expect(strategy.enableRecommend, isTrue);
+      expect(requests.single.method, 'GET');
+      expect(
+        requests.single.url.path,
+        '/api/v1/books/7276384138653862966/strategy',
+      );
+    });
+
+    test('readerStrategy failures fall back to off', () async {
+      final api = client((_) async => http.Response('offline', 503));
+      final strategy = await api.readerStrategy('1');
+      expect(strategy.enableRecommend, isFalse);
+    });
+
+    test(
+      'readProgressRecommendation sends landing_tab_type and parses',
+      () async {
+        final requests = <http.Request>[];
+        final api = client((request) async {
+          requests.add(request);
+          return http.Response(
+            '{"code":0,"data":{"book_id":"42","book_name":"Book","author":"A",'
+            '"read_count":"9","creation_status":"0"}}',
+            200,
+          );
+        });
+        final recommendation = await api.readProgressRecommendation();
+        expect(recommendation, isNotNull);
+        expect(recommendation!.bookId, '42');
+        expect(recommendation.title, 'Book');
+        expect(recommendation.readCount, 9);
+        expect(recommendation.creationStatus, 0);
+        expect(requests.single.url.path, '/api/v1/recommend/read-progress');
+        expect(requests.single.url.queryParameters['landing_tab_type'], '16');
+      },
+    );
+
+    test('readProgressRecommendation failures return null', () async {
+      final api = client((_) async => http.Response('{"code":500}', 200));
+      expect(await api.readProgressRecommendation(), isNull);
+    });
+
+    test('commentUserConfig sends the book and parses show', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response('{"code":0,"data":{"show":false}}', 200);
+      });
+      final config = await api.commentUserConfig('42', commentSource: 2);
+      expect(config.show, isFalse);
+      expect(requests.single.url.path, '/api/v1/comments/config');
+      expect(requests.single.url.queryParameters['book_id'], '42');
+      expect(requests.single.url.queryParameters['comment_source'], '2');
+    });
+
+    test('commentUserConfig failures stay visible', () async {
+      final api = client((_) async => http.Response('offline', 503));
+      expect((await api.commentUserConfig('1')).show, isTrue);
+    });
+
+    test('setCommentUserConfig POSTs the channel map as JSON', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response.bytes(
+          utf8.encode('{"code":0,"message":"请求成功"}'),
+          200,
+        );
+      });
+      await api.setCommentUserConfig({4: 1, 1: 0});
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/v1/comments/config/set');
+      expect(jsonDecode(request.url.queryParameters['config']!), {
+        '4': 1,
+        '1': 0,
+      });
+    });
+  });
 }
 
 class _AbortAwareClient extends http.BaseClient {

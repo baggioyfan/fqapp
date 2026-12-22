@@ -407,7 +407,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     ++_readerNavigationGeneration;
     if (_changingChapter) return;
     if (_index >= widget.chapters.length - 1) {
-      _showMessage('已是最后一章');
+      unawaited(_maybeOfferBookEndRecommendation());
       return;
     }
     // 同 [_prev]：主动翻到下一章也要退出跟随。

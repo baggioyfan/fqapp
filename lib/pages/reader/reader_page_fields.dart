@@ -30,6 +30,11 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// 最近几章段评数据的快照，用来判断重进章节时是否真的变了（只有版本与
   /// 全部段评内容都一致才跳过刷新）。
   final _ideasCache = <String, ({String version, ChapterIdeas ideas})>{};
+
+  /// Per-book comment switch cached from `comment/user_config/get`: one call
+  /// per book, and a failed call must keep the entry points visible.
+  String? _commentConfigBookId;
+  bool _commentConfigShow = true;
   bool _loading = true;
   bool _progressReady = false;
   double _lastPosition = 0;
