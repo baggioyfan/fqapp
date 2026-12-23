@@ -16,6 +16,7 @@ import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.plugin.platform.PlatformViewRegistry;
 import io.flutter.view.TextureRegistry;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +44,9 @@ public class NativePlayerPluginTest {
             loopers.when(Looper::getMainLooper).thenReturn(mock(Looper.class));
             FlutterPlugin.FlutterPluginBinding binding = mock(FlutterPlugin.FlutterPluginBinding.class);
             TextureRegistry textures = mock(TextureRegistry.class);
+            PlatformViewRegistry platformViews = mock(PlatformViewRegistry.class);
             when(binding.getBinaryMessenger()).thenReturn(mock(BinaryMessenger.class));
+            when(binding.getPlatformViewRegistry()).thenReturn(platformViews);
             when(binding.getTextureRegistry()).thenReturn(textures);
             when(binding.getApplicationContext()).thenReturn(mock(Context.class));
             NativePlayerPlugin plugin = new NativePlayerPlugin();

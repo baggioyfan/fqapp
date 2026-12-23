@@ -35,6 +35,7 @@ import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.plugin.platform.PlatformViewRegistry;
 import io.flutter.view.TextureRegistry;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,6 +62,7 @@ public class NativePlayerCreationTest {
         final ExoPlayer player = mock(ExoPlayer.class);
         final TextureRegistry textures = mock(TextureRegistry.class);
         final TextureRegistry.SurfaceProducer producer = mock(TextureRegistry.SurfaceProducer.class);
+        final PlatformViewRegistry platformViews = mock(PlatformViewRegistry.class);
         final FlutterPlugin.FlutterPluginBinding binding = mock(FlutterPlugin.FlutterPluginBinding.class);
         final Uri uri = mock(Uri.class);
         final EventChannel.EventSink sink = mock(EventChannel.EventSink.class);
@@ -103,6 +105,7 @@ public class NativePlayerCreationTest {
                 return null;
             }).when(player).addListener(any());
             when(binding.getBinaryMessenger()).thenReturn(mock(BinaryMessenger.class));
+            when(binding.getPlatformViewRegistry()).thenReturn(platformViews);
             when(binding.getTextureRegistry()).thenReturn(textures);
             when(binding.getApplicationContext()).thenReturn(mock(Context.class));
             when(textures.createSurfaceProducer()).thenReturn(producer);
