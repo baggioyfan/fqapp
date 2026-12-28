@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../models/library_backup.dart';
+import '../models/sync_payload_codec.dart';
 import 'transient_retry.dart';
 import 'webdav_config.dart';
 
@@ -32,6 +33,11 @@ enum WebdavErrorKind {
 
   /// 507：云端空间不足。
   quota,
+
+  /// 403 且响应体是坚果云的 `TrafficRateExhausted`：账号本月上传流量用完。
+  /// 和「没有目录权限」同为 403，但处理方式完全不同 —— 后者要改权限，
+  /// 前者只能等额度恢复（或升级会员），重试没有意义。
+  trafficQuota,
 
   /// 服务端拒绝、返回了别的错误码、或返回的内容看不懂。
   protocol,
@@ -365,7 +371,10 @@ class WebdavClient implements WebdavTransport {
       'PUT',
       _uriFor(name),
       body: bytes,
-      contentType: 'application/json; charset=utf-8',
+      // 同步文件是 gzip 时用二进制类型，避免服务端按 JSON 处理/转换正文。
+      contentType: isGzipPayload(bytes)
+          ? 'application/octet-stream'
+          : 'application/json; charset=utf-8',
       ifMatch: ifMatch,
       limit: _controlLimit,
       what: '上传云端备份失败',
@@ -699,6 +708,13 @@ class WebdavClient implements WebdavTransport {
         kind: WebdavErrorKind.protocol,
       );
     }
+    // 坚果云把「本月上传流量用完」也报成 403，正文里有
+    // `TrafficRateExhausted` 和剩余/所需字节数。它和「目录没有权限」长得
+    // 一样，但一个要等额度恢复、一个要改权限，提示必须分开。
+    if (status == 403) {
+      final quota = _trafficQuotaError(response);
+      if (quota != null) return quota;
+    }
     // 只有「再来一次可能就好」的状态码才重发：500/502/503/504 是上游抖动，
     // 408/429 是让我等等。401/403/404/409/423/507 再发一百次也是同一句话。
     final kind = switch (status) {
@@ -722,6 +738,28 @@ class WebdavClient implements WebdavTransport {
       statusCode: status,
       retryable: _transientStatuses.contains(status),
       kind: kind,
+    );
+  }
+
+  /// 识别坚果云的流量额度耗尽响应。返回 null 表示这是普通的 403（权限）。
+  static WebdavException? _trafficQuotaError(http.Response response) {
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (!body.contains('TrafficRateExhausted') &&
+        !body.contains('traffic rate is exhausted')) {
+      return null;
+    }
+    final match = RegExp(
+      r'free rate is (\d+)\s+while you want to consume (\d+)',
+    ).firstMatch(body);
+    final detail = match == null
+        ? ''
+        : '（剩余 ${match.group(1)} 字节，本次需要 ${match.group(2)} 字节）';
+    return WebdavException(
+      '坚果云本月上传流量已用完$detail。'
+      '免费账号的额度下月 1 日恢复，期间自动同步已暂缓；'
+      '也可以升级坚果云会员或换一个 WebDAV 账号。',
+      statusCode: 403,
+      kind: WebdavErrorKind.trafficQuota,
     );
   }
 

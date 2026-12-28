@@ -462,6 +462,16 @@ class LibraryStore implements ReaderStore {
           'source': source,
           if (scoped) 'contentId': id,
         };
+        // 云同步分片不带封面 URL；替换本地一条更旧的记录时，别把本机已有的
+        // 封面冲成空串。
+        final incomingCover = entry['cover'];
+        if ((incomingCover == null || incomingCover.toString().isEmpty) &&
+            existing != null) {
+          final localCover = existing['cover'];
+          if (localCover != null && localCover.toString().isNotEmpty) {
+            stored['cover'] = localCover;
+          }
+        }
         await _histBox.put(key, stored);
         writtenHistory++;
         // 云端合入的进度同样把另一条线前带：设备 A 听到 50 章、设备 B 还在

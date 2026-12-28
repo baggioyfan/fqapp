@@ -87,6 +87,10 @@ class WebdavAutoSync {
   /// 把「翻一页」变成「上传整个书库」。
   static const fullSyncInterval = Duration(hours: 24);
 
+  /// 上传流量额度用完（坚果云 403 TrafficRateExhausted）后，自动同步先停
+  /// 这么久，避免每次退出阅读页 / 暂停播放都再撞一次壁。手动同步不受影响。
+  static const quotaPauseWindow = Duration(hours: 6);
+
   static WebdavTransport _webdavTransport(
     WebdavConfig config,
     String password,
@@ -107,6 +111,10 @@ class WebdavAutoSync {
   bool _coldDirty = false;
   bool _progressBusy = false;
 
+  /// 每次置脏递增。同步成功时只有版本没变才清 `_dirty`，避免同步途中
+  /// 又产生的新写入被顺手抹掉。
+  int _dirtyVersion = 0;
+
   /// 本机是否有还没推上去的进度改动。
   bool get isDirty => _dirty;
 
@@ -119,6 +127,7 @@ class WebdavAutoSync {
   /// [full] 表示这次改动落在冷数据里（书架/已看），必须走整包同步。
   void markDirty({Duration delay = debounceWindow, bool full = false}) {
     _dirty = true;
+    _dirtyVersion++;
     _coldDirty = _coldDirty || full;
     _debounce?.cancel();
     _debounce = Timer(delay, () {
@@ -131,6 +140,7 @@ class WebdavAutoSync {
   /// 场景（后台听书、连播、投屏）的安全兜底，详见 [playbackThrottle]。
   void markPlaybackWrite() {
     _dirty = true;
+    _dirtyVersion++;
     final now = DateTime.now();
     final last = _lastPlaybackAt;
     if (last != null && now.difference(last) < playbackThrottle) return;
@@ -148,6 +158,7 @@ class WebdavAutoSync {
   /// 时兜底不会和暂停重复触发 —— 一集只推一次，而不是每 15 分钟再补一次。
   void markPlaybackPaused() {
     _dirty = true;
+    _dirtyVersion++;
     _lastPlaybackAt = DateTime.now();
     _pauseDebounce?.cancel();
     _pauseDebounce = Timer(pauseDebounce, () {
@@ -179,6 +190,7 @@ class WebdavAutoSync {
     _debounce?.cancel();
     _debounce = null;
     _dirty = true;
+    _dirtyVersion++;
     return syncProgressNow(reason: 'leave');
   }
 
@@ -190,7 +202,9 @@ class WebdavAutoSync {
     if (_progressBusy) return false;
     // 整包同步正在跑时让位：它自己会把进度一起写上去。
     if (WebdavSyncService.isSyncing) return false;
+    if (await _quotaPaused()) return false;
     _progressBusy = true;
+    final version = _dirtyVersion;
     try {
       final config = await _config.load();
       if (config == null) return false;
@@ -203,9 +217,9 @@ class WebdavAutoSync {
         // 后台发起的：排队时可以被用户点的「立即同步」直接取代。
         priority: SyncPriority.background,
       );
-      if (report.uploadedBytes > 0) {
-        _dirty = false;
-      }
+      // 这一趟成功就代表云端已经和本机一致：不管是真写上去了，还是内容
+      // 没变而跳过了上传，待同步标记都该清掉。
+      if (_dirtyVersion == version) _dirty = false;
       // 三级闸门的第 2 条会「什么都没做」地返回，那种情况不写日志 ——
       // 否则每次退出阅读页都往日志里塞一条空记录。
       if (report.uploadedBytes > 0 || report.history > 0) {
@@ -216,6 +230,10 @@ class WebdavAutoSync {
         );
       }
       return true;
+    } on WebdavException catch (error, stack) {
+      await _noteQuota(error);
+      AppLog.w('webdav-auto', '进度同步失败（$reason）', error: error, stack: stack);
+      return false;
     } catch (error, stack) {
       AppLog.w('webdav-auto', '进度同步失败（$reason）', error: error, stack: stack);
       return false;
@@ -312,7 +330,10 @@ class WebdavAutoSync {
     if (last != null && now.difference(last) < minInterval) return false;
     // 手动同步正在进行时让位，别把两次「读-合并-写」交错在一起。
     if (WebdavSyncService.isSyncing) return false;
+    // 上传额度已用完：后台触发的同步先停，别反复撞 403。
+    if (await _quotaPaused()) return false;
     _lastAutoAt = now;
+    final version = _dirtyVersion;
     try {
       final config = await _config.load();
       if (config == null) return false;
@@ -333,8 +354,10 @@ class WebdavAutoSync {
         priority: SyncPriority.background,
       );
       await _config.markSynced(DateTime.now());
-      _dirty = false;
-      _coldDirty = false;
+      if (_dirtyVersion == version) {
+        _dirty = false;
+        _coldDirty = false;
+      }
       // 整包把一切都推完了：挂着的防抖/暂停定时器全部成了空转——尤其别让
       // 它们在几分钟后把后台进程唤醒，只为发一次 PROPFIND。同步失败时不
       // 取消，那些定时器正是失败后的重试机会。
@@ -344,10 +367,34 @@ class WebdavAutoSync {
         '自动同步完成（$reason）：收藏 ${report.shelf} 条、进度 ${report.history} 条',
       );
       return true;
+    } on WebdavException catch (error, stack) {
+      await _noteQuota(error);
+      AppLog.w('webdav-auto', '自动同步失败（$reason）', error: error, stack: stack);
+      return false;
     } catch (error, stack) {
       AppLog.w('webdav-auto', '自动同步失败（$reason）', error: error, stack: stack);
       return false;
     }
+  }
+
+  /// 上传流量额度耗尽时暂停自动同步（只在后台触发路径调用）。
+  Future<void> _noteQuota(WebdavException error) async {
+    if (error.kind != WebdavErrorKind.trafficQuota) return;
+    final until = DateTime.now().add(quotaPauseWindow);
+    await _config.markQuotaPausedUntil(until);
+    AppLog.w(
+      'webdav-auto',
+      '上传流量额度已用完，自动同步暂停到 ${until.toIso8601String()}',
+    );
+  }
+
+  /// 当前是否处于上传额度用完后的暂停期。到期自动解除。
+  Future<bool> _quotaPaused() async {
+    final until = await _config.quotaPausedUntil();
+    if (until == null) return false;
+    if (DateTime.now().isBefore(until)) return true;
+    await _config.clearQuotaPaused();
+    return false;
   }
 
   /// 整包是否该跑了。

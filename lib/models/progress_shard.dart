@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'library_backup.dart';
+import 'sync_payload_codec.dart';
 
 /// 热路径分片：**只有进度**。
 ///
@@ -49,7 +50,12 @@ class ProgressShard {
       // 编码必须与读者共用同一套契约（[LibraryBackup.wireHistoryRecord]）：
       // 本机盒子的作用域键 `audio:123` 在这里还原成裸 id `123`，否则读者
       // 的 `sanitizeHistory` 会因冒号判整份文件无效。
-      final wire = LibraryBackup.wireHistoryRecord(record);
+      // 封面 URL 不进同步分片：签名地址会过期，且占了这份文件三分之一的
+      // 体积（实测 94 条进度 55 KB 里封面 20 KB）。
+      final wire = LibraryBackup.wireHistoryRecord(
+        record,
+        includeCover: false,
+      );
       if (wire == null) {
         dropped++;
         continue;
@@ -68,12 +74,18 @@ class ProgressShard {
   }
 
   factory ProgressShard.decode(Uint8List bytes) {
-    if (bytes.length > maxBytes) {
+    // 新版本写的是 gzip，旧版本留下的是明文 JSON；两种都认。
+    final plain = uncompressPayload(
+      bytes,
+      maxBytes: maxBytes,
+      tooLargeMessage: '进度文件超过 8 MB',
+    );
+    if (plain.length > maxBytes) {
       throw const FormatException('进度文件超过 8 MB');
     }
     dynamic raw;
     try {
-      var text = utf8.decode(bytes);
+      var text = utf8.decode(plain);
       if (text.startsWith('\uFEFF')) text = text.substring(1);
       raw = jsonDecode(text);
     } on FormatException {
@@ -104,14 +116,18 @@ class ProgressShard {
     );
   }
 
-  Uint8List encode() => Uint8List.fromList(
-    utf8.encode(
-      jsonEncode({
-        'format': format,
-        'version': version,
-        'createdAt': createdAt.millisecondsSinceEpoch,
-        'history': history,
-      }),
+  /// gzip 压缩后写出：热路径每次退出/暂停都要传它，同样内容压完只有原来的
+  /// 一小部分，直接省坚果云的上传流量。
+  Uint8List encode() => gzipPayload(
+    Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'format': format,
+          'version': version,
+          'createdAt': createdAt.millisecondsSinceEpoch,
+          'history': history,
+        }),
+      ),
     ),
   );
 
@@ -119,5 +135,19 @@ class ProgressShard {
   ///
   /// 整包同步时用它判断云端那份分片是不是已经和本机一样 —— 一样就不重写，
   /// 免得白白换一个 ETag、多推几十 KB。
-  String contentFingerprint() => canonicalJsonFingerprint(history);
+  ///
+  /// 本机 [capture] 产出的是线上传输形态（记录里有什么字段带什么），而云端
+  /// 读回来的那份会过一遍 [LibraryBackup.sanitizeHistory]（补齐空字段、统一
+  /// 数值类型）。两边要算出同一个指纹，本机这份也得过同一套规范化，否则
+  /// 同一份内容永远「不一样」，每次退出阅读页都白 PUT 一遍。
+  String contentFingerprint() {
+    Object? canonical = history;
+    try {
+      canonical = LibraryBackup.sanitizeHistory(history);
+    } on FormatException {
+      // 含读者会拒收的脏记录时退回原始形态：指纹对不上只是多写一次，
+      // 不影响正确性。
+    }
+    return canonicalJsonFingerprint(canonical);
+  }
 }

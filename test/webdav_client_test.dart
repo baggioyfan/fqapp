@@ -25,6 +25,7 @@ class _FakeServer {
   bool allowCreateFile = true;
   bool requireCredentials = true;
   int? forcedStatus;
+  String? forcedBody;
   String? redirectLocation;
   int largeBodyBytes = 0;
   String? propfindBody;
@@ -104,6 +105,8 @@ class _FakeServer {
     }
     if (forcedStatus case final status?) {
       response.statusCode = status;
+      final body = forcedBody;
+      if (body != null) response.write(body);
       await response.close();
       return;
     }
@@ -599,6 +602,61 @@ void main() {
           isA<WebdavException>()
               .having((error) => error.kind, 'kind', WebdavErrorKind.conflict)
               .having((error) => error.canRetry, 'canRetry', isTrue),
+        ),
+      );
+    });
+
+    test('a plain 403 is still a permission problem', () async {
+      server.forcedStatus = 403;
+      server.forcedBody =
+          '<d:error xmlns:d="DAV:"><s:exception xmlns:s="http://ns.example/"/>'
+          '</d:error>';
+
+      await expectLater(
+        clientFor().upload(body('{}')),
+        throwsA(
+          isA<WebdavException>()
+              .having((error) => error.kind, 'kind', WebdavErrorKind.permission)
+              .having(
+                (error) => error.message,
+                'message',
+                contains('请确认该账号对该目录有读写权限'),
+              )
+              .having((error) => error.canRetry, 'canRetry', isFalse),
+        ),
+      );
+    });
+
+    test('a 403 TrafficRateExhausted names the upload quota with its numbers', () async {
+      // 坚果云上传流量用完也回 403，但正文里写了 TrafficRateExhausted 与
+      // 剩余/所需字节；不能再说成「没有目录权限」。
+      server.forcedStatus = 403;
+      server.forcedBody =
+          '<d:error xmlns:d="DAV:" xmlns:s="http://ns.example/">'
+          '<s:exception>TrafficRateExhausted</s:exception>'
+          '<s:message>The upstream traffic rate is exhausted. '
+          'The free rate is 28862 while you want to consume 109600</s:message>'
+          '</d:error>';
+
+      await expectLater(
+        clientFor().upload(body('{}')),
+        throwsA(
+          isA<WebdavException>()
+              .having(
+                (error) => error.kind,
+                'kind',
+                WebdavErrorKind.trafficQuota,
+              )
+              .having(
+                (error) => error.message,
+                'message',
+                allOf(
+                  contains('坚果云本月上传流量已用完'),
+                  contains('28862'),
+                  contains('109600'),
+                ),
+              )
+              .having((error) => error.canRetry, 'canRetry', isFalse),
         ),
       );
     });

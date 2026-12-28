@@ -121,6 +121,13 @@ class WebdavConfigStore {
   /// 用户忽略过的那一版（版本标识，不是时间）。
   static const dismissedVersionKey = 'webdav_dismissed_version_v1';
 
+  /// 上传流量额度用完后的自动同步暂停截止时刻。
+  ///
+  /// 坚果云免费账号每月上传流量有限，用完后 403（TrafficRateExhausted）。
+  /// 这时候每次触发自动同步都只是再撞一次墙，暂停一段时间更省心；任何一次
+  /// 成功同步都会把它清掉。
+  static const quotaPausedUntilKey = 'webdav_quota_paused_until_v1';
+
   /// Null until the user saves a usable address; the page then shows the form
   /// instead of the sync state.
   Future<WebdavConfig?> load() async {
@@ -157,6 +164,7 @@ class WebdavConfigStore {
     await preferences.remove(progressVersionKey);
     await preferences.remove(progressDigestKey);
     await preferences.remove(dismissedVersionKey);
+    await preferences.remove(quotaPausedUntilKey);
   }
 
   Future<DateTime?> lastSyncedAt() async {
@@ -168,6 +176,8 @@ class WebdavConfigStore {
   Future<void> markSynced(DateTime at) async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setInt(lastSyncKey, at.millisecondsSinceEpoch);
+    // 真的写成功说明额度又回来了，清掉此前的额度暂停标记。
+    await preferences.remove(quotaPausedUntilKey);
   }
 
   Future<DateTime?> progressSyncedAt() async {
@@ -179,6 +189,23 @@ class WebdavConfigStore {
   Future<void> markProgressSynced(DateTime at) async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setInt(lastProgressSyncKey, at.millisecondsSinceEpoch);
+    await preferences.remove(quotaPausedUntilKey);
+  }
+
+  Future<DateTime?> quotaPausedUntil() async {
+    final preferences = await SharedPreferences.getInstance();
+    final value = preferences.getInt(quotaPausedUntilKey);
+    return value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);
+  }
+
+  Future<void> markQuotaPausedUntil(DateTime at) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setInt(quotaPausedUntilKey, at.millisecondsSinceEpoch);
+  }
+
+  Future<void> clearQuotaPaused() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.remove(quotaPausedUntilKey);
   }
 
   /// 上次见到（或写下）的整包版本标识。null 表示「不知道」，闸门会走保守

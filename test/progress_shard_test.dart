@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/progress_shard.dart';
+import 'package:fqapp/models/sync_payload_codec.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/webdav_auto_sync.dart';
@@ -338,6 +339,7 @@ void main() {
 
       expect(report.uploadedBytes, greaterThan(0));
       expect(transport.puts, [ProgressShard.fileName]);
+      expect(isGzipPayload(transport.files[ProgressShard.fileName]!), isTrue);
       final decoded = ProgressShard.decode(
         transport.files[ProgressShard.fileName]!,
       );
@@ -465,6 +467,33 @@ void main() {
         await WebdavConfigStore.instance.progressDigest(),
         digestOf(transport.files[ProgressShard.fileName]!),
       );
+    });
+
+    test('unchanged progress is not uploaded even when marked dirty', () async {
+      // 退出阅读页 / 暂停播放都会把本地标脏再推一次；内容没变时不该把
+      // 整份分片再 PUT 一遍，白白消耗上传额度。
+      await library.addHistory({
+        'id': 'same-progress',
+        'kind': 'book',
+        'title': '不动',
+        'time': 7000,
+        'episode': 3,
+        'progress': 0.4,
+      });
+      final shard = ProgressShard.capture(await library.history()).encode();
+      transport.files[ProgressShard.fileName] = shard;
+      transport.stamps[ProgressShard.fileName] = DateTime.now().toUtc();
+      await WebdavConfigStore.instance.markProgressDigest(digestOf(shard));
+
+      final report = await service.syncProgress(
+        config,
+        password: '',
+        localDirty: true,
+      );
+
+      expect(report.uploadedBytes, 0);
+      expect(transport.puts, isEmpty);
+      expect(await WebdavConfigStore.instance.progressSyncedAt(), isNotNull);
     });
 
     test('a cloud without the shard falls back to the full backup', () async {

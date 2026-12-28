@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/progress_shard.dart';
+import 'package:fqapp/models/sync_payload_codec.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/webdav_client.dart';
@@ -239,6 +240,12 @@ void main() {
     expect(transport.receivedPassword, 'hunter2');
     expect(report.remoteExisted, isFalse);
     expect(report.shelf, 0);
+    // 同步文件 gzip 压缩后再上传，旧客户端写的明文也照样能读。
+    expect(isGzipPayload(transport.uploaded!), isTrue);
+    expect(
+      isGzipPayload(transport.shards[ProgressShard.fileName]!),
+      isTrue,
+    );
     // v5 起整包不含进度，报的字节数是「整包 + 进度分片」两份之和。
     expect(
       report.uploadedBytes,

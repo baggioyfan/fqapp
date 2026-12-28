@@ -6,6 +6,7 @@ import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import 'media_item.dart';
 import 'shelf_identity.dart';
+import 'sync_payload_codec.dart';
 
 /// A portable allowlist, never a dump of Hive boxes or device preferences.
 // Note: 范围、合并规则与非事务恢复见
@@ -60,6 +61,13 @@ class LibraryBackup {
   }
 
   static const _kinds = {'book', 'audio', 'manga', 'video', 'manju'};
+
+  /// WebDAV 同步时「已看集」只带最近这么久。
+  ///
+  /// 短剧/漫剧的已看记录按集累积，量起来后能占同步文件的九成以上（实测
+  /// 254 部剧 2.5 万集 ≈ 990 KB，整个同步文件才 1 MB）。更早的已看集仍留在
+  /// 本机，只是不再上传；5 天和短剧观看历史的同步口径一致。
+  static const watchedSyncWindow = Duration(days: 5);
   static final _idPattern = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
   static final _devicePattern = RegExp(r'^[a-zA-Z0-9_~-]{1,32}$');
 
@@ -290,18 +298,64 @@ class LibraryBackup {
   }
 
   factory LibraryBackup.decode(Uint8List bytes) {
-    if (bytes.length > maxBytes) {
+    // 云端同步文件是 gzip 的，旧版本留下的是明文；两种都接。
+    final plain = uncompressPayload(
+      bytes,
+      maxBytes: maxBytes,
+      tooLargeMessage: '备份文件超过 16 MB',
+    );
+    if (plain.length > maxBytes) {
       throw const FormatException('备份文件超过 16 MB');
     }
     dynamic raw;
     try {
-      var text = utf8.decode(bytes);
+      var text = utf8.decode(plain);
       if (text.startsWith('\uFEFF')) text = text.substring(1);
       raw = jsonDecode(text);
     } on FormatException {
       throw const FormatException('文件不是有效的 UTF-8 JSON 备份');
     }
     return LibraryBackup._fromJson(_map(raw));
+  }
+
+  /// WebDAV 同步用的精简副本。
+  ///
+  /// - 书架条目的封面地址清空：封面是带签名的长 URL，会过期，且对端拿到
+  ///   也没必要（本地已有封面在合并时保留，缺的由详情/刷新补）；
+  /// - 「已看集」只保留 [watchedSyncWindow] 内的条目，更早的仍在本机，
+  ///   只是不再上传——不然光这一项就能把同步文件撑到将近 1 MB。
+  ///
+  /// 手动导出的本地备份不走这里，仍是完整内容。
+  LibraryBackup forSync(DateTime now) {
+    final cutoff = now.millisecondsSinceEpoch - watchedSyncWindow.inMilliseconds;
+    final trimmed = <String, Map<String, int>>{};
+    for (final entry in watched.entries) {
+      final keep = <String, int>{
+        for (final episode in entry.value.entries)
+          // 时间戳 0 是更早的旧数据（早期列表形态），判断不了年龄，保留。
+          if (episode.value == 0 || episode.value >= cutoff)
+            episode.key: episode.value,
+      };
+      if (keep.isNotEmpty) trimmed[entry.key] = Map.unmodifiable(keep);
+    }
+    return LibraryBackup._(
+      createdAt: now,
+      shelf: [
+        for (final record in shelf)
+          ShelfRecord(
+            item: record.item.copyWith(cover: ''),
+            addedAt: record.addedAt,
+          ),
+      ],
+      shelfRemoved: shelfRemoved,
+      history: history,
+      watched: Map.unmodifiable(trimmed),
+      daily: daily,
+      books: books,
+      searchHistory: searchHistory,
+      groups: groups,
+      excludedLocalRecords: excludedLocalRecords,
+    );
   }
 
   factory LibraryBackup._fromJson(Map<String, dynamic> raw) {
@@ -601,14 +655,16 @@ class LibraryBackup {
   /// 面），否则拿它去换机就会丢掉全部阅读/播放进度。只有 WebDAV 整包传
   /// `false` —— 那些记录已经由 `progress.json` 单独承载，再写一遍等于云端
   /// 存两份（实测 80 KB 的整包里有约 40 KB 是这份重复）。
-  Uint8List encode({bool includeHistory = true}) {
-    final bytes = Uint8List.fromList(
+  /// [compress] 为 true 时输出 gzip 压缩后的字节：WebDAV 同步用它，云端
+  /// 文件更小；手动导出的本地备份保持明文 JSON（用户可读、可检查）。
+  Uint8List encode({bool includeHistory = true, bool compress = false}) {
+    final raw = Uint8List.fromList(
       utf8.encode(jsonEncode(_toJson(includeHistory: includeHistory))),
     );
-    if (bytes.length > maxBytes) {
+    if (raw.length > maxBytes) {
       throw const FormatException('备份数据超过 16 MB');
     }
-    return bytes;
+    return compress ? gzipPayload(raw) : raw;
   }
 
   Map<String, dynamic> _toJson({required bool includeHistory}) => {
@@ -745,7 +801,10 @@ class LibraryBackup {
   ///
   /// 返回 null 表示这条记录线上不可表示（本机导入书、id 为空或非法）。调用
   /// 方按「剔除并计数」处理，不能让一条坏记录带走整份。
-  static Map<String, dynamic>? wireHistoryRecord(Map<String, dynamic> record) {
+  static Map<String, dynamic>? wireHistoryRecord(
+    Map<String, dynamic> record, {
+    bool includeCover = true,
+  }) {
     // `contentId` 才是作品裸 id；它缺失或为空时退回去解析 `id`（可能带作用域）。
     final contentId = record['contentId'];
     final id = _wireId(
@@ -764,7 +823,11 @@ class LibraryBackup {
         if (entry.key != 'contentId') entry.key: entry.value,
       'id': id,
       'kind': kind,
-      'cover': _portableCover(record['cover']?.toString() ?? ''),
+      // 同步分片不带封面 URL（签名链接会过期、又占体积）；留空字符串而不是
+      // 删键，保证解码后的规范形态一致、内容指纹不会假性不等。
+      'cover': includeCover
+          ? _portableCover(record['cover']?.toString() ?? '')
+          : '',
     };
     // 其余 id 字段读者也会逐个校验，同样一个不合格就整份拒收。这里丢一个
     // 锚点（章内位置仍由 episode/progress 承载）换整份能同步，明显划算。

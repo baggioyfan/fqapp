@@ -330,18 +330,37 @@ class WebdavSyncService {
     }
     final history = await _backups.captureProgress();
     final encoded = await _encodeProgress(history);
+    if (latest != null) {
+      // 云端分片已经存在：内容（去掉 createdAt 后）与现在要写的这份一样，
+      // 而且已经是压缩格式，就不必整包再 PUT 一遍。以前每次退出阅读页 /
+      // 暂停播放都会重传，额度就是这么一点点漏掉的。
+      try {
+        final cloud = ProgressShard.decode(latest.bytes);
+        if (cloud.contentFingerprint() == encoded.fingerprint) {
+          await _config.markProgressSynced(DateTime.now());
+          await _config.markProgressDigest(digestOf(latest.bytes));
+          return (merged: merged, bytes: null, ifMatch: null);
+        }
+      } on Object {
+        // 云端那份读不懂：照常写一份干净的覆盖它。
+      }
+    }
     return (merged: merged, bytes: encoded.bytes, ifMatch: ifMatch);
   }
 
   /// 编码热路径分片。三个写分片的地方共用它，好让「剔除坏记录」这件事只有
   /// 一处实现：编码前会按读者的同一套契约整理记录，写不出去的逐条剔除并
   /// 记账，绝不让一条 `audio:…` / 导入书记录把整份文件变成对端读不懂的毒药。
-  Future<({Uint8List bytes, int dropped})> _encodeProgress(
+  Future<({Uint8List bytes, int dropped, String fingerprint})> _encodeProgress(
     List<Map<String, dynamic>> history,
   ) async {
     final encoded = await Isolate.run(() {
       final shard = ProgressShard.capture(history);
-      return (bytes: shard.encode(), dropped: shard.dropped);
+      return (
+        bytes: shard.encode(),
+        dropped: shard.dropped,
+        fingerprint: shard.contentFingerprint(),
+      );
     });
     if (encoded.dropped > 0) {
       AppLog.w('webdav-sync', '写入进度分片时剔除 ${encoded.dropped} 条本机专属/无法共享的记录');
@@ -612,7 +631,8 @@ class WebdavSyncService {
     WebdavConfig config,
   ) async {
     await _ensureCollection(transport, config);
-    final snapshot = await _backups.capture();
+    final captured = await _backups.capture();
+    final snapshot = captured.forSync(DateTime.now());
     final bytes = await _encode(snapshot);
     final version = await _writeAtomically(transport, config, bytes);
     await _config.markFullVersion(version);
@@ -627,11 +647,11 @@ class WebdavSyncService {
       remoteModified: (await transport.remoteFile())?.modified ?? now,
       // 整包 + 进度分片：v5 起整包不含进度，只报整包会少报一半。
       uploadedBytes: bytes.length + progress.bytes.length,
-      shelf: snapshot.shelf.length,
-      history: snapshot.history.length,
-      episodes: snapshot.watched.length,
-      readTime: snapshot.daily.length,
-      searchHistory: snapshot.searchHistory.length,
+      shelf: captured.shelf.length,
+      history: captured.history.length,
+      episodes: captured.watched.length,
+      readTime: captured.daily.length,
+      searchHistory: captured.searchHistory.length,
     );
   }
 
@@ -717,7 +737,10 @@ class WebdavSyncService {
         }
       }
     }
-    final snapshot = await _backups.capture();
+    final captured = await _backups.capture();
+    // 云端那份只放行同步需要的部分（无封面、近 5 天的已看集）；手动导出
+    // 的本地备份仍是完整版本。
+    final snapshot = captured.forSync(DateTime.now());
     final bytes = await _encode(snapshot);
     var progressUnchanged = false;
     if (shard != null) {
@@ -970,7 +993,9 @@ class WebdavSyncService {
   /// 但这件事跟网络、地址、账号都没有关系，能做的只有腾空间。
   Future<Uint8List> _encode(LibraryBackup snapshot) async {
     try {
-      return await Isolate.run(() => snapshot.encode(includeHistory: false));
+      return await Isolate.run(
+        () => snapshot.encode(includeHistory: false, compress: true),
+      );
     } on FormatException catch (error) {
       if (error.message.contains('16 MB')) {
         throw const WebdavException(
