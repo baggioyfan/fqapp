@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 abstract final class AppBuildInfo {
   // Kept in sync with pubspec.yaml by test/about_version_test.dart.
-  static const version = '1.0.207 (223)';
+  static const version = '1.0.208 (223)';
   static const channel = String.fromEnvironment(
     'FQAPP_BUILD_CHANNEL',
     defaultValue: 'local',
