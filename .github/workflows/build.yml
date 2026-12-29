@@ -526,7 +526,15 @@ jobs:
         # regenerated from the resolved dependency set. Nothing in this job
         # runs `flutter test` any more, so there is no dev-only
         # integration_test plugin to filter out.
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+        env:
+          # 应用内更新（同化上游 #914）：把构建身份编进包里，供更新检查比对；
+          # FQAPP_ANDROID_UPDATES 让正式签名包合并安装器权限清单。
+          FQAPP_ANDROID_UPDATES: 'true'
+        run: >-
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          --dart-define=FQAPP_BUILD_CHANNEL=release
+          --dart-define=FQAPP_BUILD_SHA=$GITHUB_SHA
+          --dart-define=FQAPP_BUILD_REPOSITORY=baggioyfan/fqapp
 
       - name: Test Android runtime boundaries
         working-directory: app/android
@@ -977,6 +985,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # 应用内更新（#914）：V2 清单要按 revision 的 first-parent 链算祖先，
+          # 浅检出跑不了 rev-list。
+          fetch-depth: 0
 
       - name: Compute the APK artifact name
         id: ids
@@ -1062,6 +1073,15 @@ jobs:
           cp "$apk_src" "dist/fqapp-$RELEASE_TAG-arm64-v8a.apk"
           cp "$mac_src" "dist/fqapp-$RELEASE_TAG-macos.zip"
           cp "$info_src" dist/build-info.txt
+          # 应用内更新（同化上游 #914）：生成 V2 清单（版本/revision/versionCode/
+          # APK sha256），发版时追加到正文末尾，更新检查按它校验资产。
+          version="$(sed -n 's/^version: *\([0-9][0-9.]*\)+[0-9]* *$/\1/p' pubspec.yaml)"
+          vcode="$(sed -n 's/^version: *[0-9][0-9.]*+\([0-9]*\) *$/\1/p' pubspec.yaml)"
+          mkdir -p meta/out
+          printf '%s' "$vcode" > meta/android-code-arm64-v8a
+          cp "dist/fqapp-$RELEASE_TAG-arm64-v8a.apk" meta/out/app-arm64-v8a-release.apk
+          manifest="$(cd meta && python3 ../scripts/android_update_metadata.py \
+            "$version" "$RELEASE_TAG" "$GITHUB_SHA" "${{ github.run_id }}")"
           # 资产清单按实际构建出来的东西拼，而不是写死三个路径：写死的话
           # 没勾 windows 时 gh 会因为文件不存在而整条发版失败。
           assets=(
@@ -1094,6 +1114,7 @@ jobs:
               printf -- '- `%s` — %s B\n' "$(basename "$a")" "$(wc -c < "$a" | tr -d ' ')"
             done
           } > "$notes"
+          printf '%s\n' "$manifest" >> "$notes"
 
           gh release create "$RELEASE_TAG" \
             --title "$RELEASE_TAG" \

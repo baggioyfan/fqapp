@@ -19,6 +19,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/android_update_check.dart';
+import '../services/desktop_platform.dart' show isAndroidPlatform;
+import '../widgets/android_update_dialog.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/classic_settings_icons.dart';
@@ -222,11 +225,19 @@ class _AboutInfoCard extends StatelessWidget {
           _InfoRow(
             icon: LucideIcons.square_arrow_out_up_right,
             title: '检查更新',
-            subtitle: '前往 GitHub 发布页查看新版本',
-            onTap: () => _launchExternalUrl(
-              context,
-              'https://github.com/ch6vip/novel-sound/releases',
-            ),
+            subtitle: isAndroidPlatform
+                ? '检查 Android 更新'
+                : '前往 GitHub 发布页查看新版本',
+            onTap: () async {
+              if (isAndroidPlatform) {
+                await _checkAndroidUpdate(context);
+                return;
+              }
+              await _launchExternalUrl(
+                context,
+                'https://github.com/baggioyfan/fqapp/releases',
+              );
+            },
           ),
           _InfoRow(
             icon: LucideIcons.scale,
@@ -431,6 +442,18 @@ class _AboutHeading extends StatelessWidget {
 
 /// 用外部应用打开 [url]。Android 的包可见性可能让浏览器对 canLaunchUrl
 /// 不可见，但仍能处理 ACTION_VIEW，所以这里不做预检查，失败统一走可见提示。
+/// 应用内检查 Android 更新：弹窗内完成检查/下载/校验/交接安装器，
+/// 返回非 null 的外部链接（如发布页）时交给系统浏览器。
+Future<void> _checkAndroidUpdate(BuildContext context) async {
+  if (ModalRoute.of(context)?.isCurrent == false) return;
+  final url = await showDialog<String>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => AndroidUpdateDialog(check: AndroidUpdateCheck()),
+  );
+  if (url != null && context.mounted) await _launchExternalUrl(context, url);
+}
+
 Future<void> _launchExternalUrl(BuildContext context, String url) async {
   final uri = Uri.parse(url);
   var launched = false;

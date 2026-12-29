@@ -31,6 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 应用内更新（#914）：V2 清单要按 revision 的 first-parent 链算祖先。
+          fetch-depth: 0
 
       - name: 下载构建产物并整理成发布资产
         env:
@@ -88,6 +91,14 @@ jobs:
           set -euo pipefail
           sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)
           echo "target commit = $sha"
+          # 应用内更新（同化上游 #914）：按补传目标 commit 生成 V2 清单，追加正文末尾。
+          version="$(sed -n 's/^version: *\([0-9][0-9.]*\)+[0-9]* *$/\1/p' pubspec.yaml)"
+          vcode="$(sed -n 's/^version: *[0-9][0-9.]*+\([0-9]*\) *$/\1/p' pubspec.yaml)"
+          mkdir -p meta/out
+          printf '%s' "$vcode" > meta/android-code-arm64-v8a
+          cp dist/fqapp-${TAG}-arm64-v8a.apk meta/out/app-arm64-v8a-release.apk
+          manifest="$(cd meta && python3 ../scripts/android_update_metadata.py \
+            "$version" "$TAG" "$sha" "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .id)")"
           # 同 build.yml：正文取自 `.github/release-notes.md`，资产清单按实际文件生成，
           # 免得正文里的文件名跟着上一版的 tag 走。
           notes=$(mktemp)
@@ -104,6 +115,7 @@ jobs:
               printf -- '- `%s` — %s B\n' "$(basename "$a")" "$(wc -c < "$a" | tr -d ' ')"
             done
           } > "$notes"
+          printf '%s\n' "$manifest" >> "$notes"
 
           # 只把 dist 里真实存在的文件交给 gh：glob 没匹配时 bash 会把字面量
           # 原样传过去，gh 直接 `no matches found` 整条失败（2026-11-23 就这么

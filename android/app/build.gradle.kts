@@ -41,6 +41,11 @@ val hasReleaseSigning = listOf(
 
 android {
     namespace = "com.fqapp.fqapp"
+    // 只有正式签名的分发包才允许请求安装器权限（应用内更新；fork 无共存包变体）。
+    if (hasReleaseSigning &&
+        providers.environmentVariable("FQAPP_ANDROID_UPDATES").orNull == "true") {
+        sourceSets.getByName("release").manifest.srcFile("src/updates/AndroidManifest.xml")
+    }
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"
