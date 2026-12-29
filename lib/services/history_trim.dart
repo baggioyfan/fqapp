@@ -11,11 +11,16 @@ extension _HistoryTrim on LibraryStore {
     final cached = _localHistoryCount;
     if (cached != null) return cached;
     var count = 0;
+    var cacheable = true;
     for (final key in _histBox.keys) {
       final raw = _histBox.get(key);
+      // A stored null counts as a damaged local row, but _noteHistoryWrite
+      // cannot distinguish replacing it from inserting a new key.
+      if (raw == null) cacheable = false;
       if (raw is! Map || raw['fanqieImported'] != true) count++;
     }
-    return _localHistoryCount = count;
+    if (cacheable) _localHistoryCount = count;
+    return count;
   }
 
   /// Keeps the cached count in step with one in-place history write.
@@ -44,7 +49,11 @@ extension _HistoryTrim on LibraryStore {
     // records: imported history is exempt from this trim, so a large import
     // can hold the box above 100 with nothing local to prune — rebuilding the
     // whole snapshot on every write would then be wasted work.
-    if (_localHistoryCountNow() > 100) {
+    final localCount = _localHistoryCountNow();
+    // Only malformed imports can disappear in the local trim below, so this
+    // remains an upper bound even when that trim invalidates the cache.
+    final importedUpperBound = _histBox.length - localCount;
+    if (localCount > 100) {
       // Legacy backups must not make fifty books look like a hundred books.
       final retained =
           historySnapshot()
@@ -75,7 +84,7 @@ extension _HistoryTrim on LibraryStore {
     // Imported records are exempt from the 50-entry trim above, so a bulk
     // import is not wiped by the next local write. They still get their own
     // bound: past the cap, drop the oldest imported records.
-    if (_histBox.length > LibraryStore._importedHistoryCap) {
+    if (importedUpperBound > LibraryStore._importedHistoryCap) {
       final imported = <MapEntry<dynamic, Map<String, dynamic>>>[];
       for (final key in _histBox.keys) {
         final record = LibraryStore._historyRecord(
